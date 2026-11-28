@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>開廷表・画像照合</title>
-<script src="https://accounts.google.com/gsi/client" async></script>
+
 <style>
 :root{
   font-family:-apple-system,BlinkMacSystemFont,
@@ -252,6 +252,7 @@ body.reviewMode .singleCrop{
     </button>
   </div>
 
+  <button class="secondary" id="gasKeyReset" style="margin-top:10px">送信キーを変更</button>
   <div id="sheetStatus">
     送信先：開廷表 ／ 一番左のシート
   </div>
@@ -309,19 +310,8 @@ document.addEventListener('dblclick',e=>{
 }, {passive:false});
 
 
-/*
- * 初回設定：
- * Google Cloudで作成したOAuthクライアントIDを入力
- */
-const GOOGLE_CLIENT_ID =
-  '792451574601-49eq6gomjuto0jf9hgdg497mfv1d9jri.apps.googleusercontent.com';
-
-/* 送信先のスプレッドシート */
-const SPREADSHEET_ID =
-  '1TE_dgL_mTUaBiv1XcTvi8ieqNN1DkfWvgeqqiVxw5zk';
-
-/* 一番左のシートは送信時にGoogle Sheets APIで取得する */
-
+const GAS_URL='https://script.google.com/macros/s/AKfycbx6R8h1iAPaIukiCn16daT4K4pmgeAEKqVnSWohik4wxjK8e-olIsfoksXtg3VpKP2X1g/exec';
+const GAS_KEY='court-review-gas-secret-v1';
 const KEY='court-review-private-v1';
 const CROPS_KEY='court-review-crops-v1';
 const MOVE_KEY='court-review-move-v1';
@@ -342,8 +332,7 @@ let page=0;
 let cursor=0;
 let onlyRecheck=false;
 let sending=false;
-let accessToken=null;
-let tokenExpiry=0;
+
 
 const $=id=>document.getElementById(id);
 
@@ -997,9 +986,6 @@ $('exitReview').onclick=()=>{
 
 /* ===== Googleスプレッドシート送信 ===== */
 
-const SCOPE=
-  'https://www.googleapis.com/auth/spreadsheets';
-
 async function sha256(s){
   const bytes=new TextEncoder().encode(s);
   const digest=await crypto.subtle.digest(
@@ -1010,166 +996,19 @@ async function sha256(s){
     .join('');
 }
 
-/* Googleアカウント認証 */
-function getGoogleToken(){
-  return new Promise((resolve,reject)=>{
-    if(!GOOGLE_CLIENT_ID.includes('.apps.googleusercontent.com')){
-      reject(Error(
-        'Google OAuthクライアントIDを設定してください'
-      ));
-      return;
-    }
-
-    if(!window.google?.accounts?.oauth2){
-      reject(Error(
-        'Google認証ライブラリを読み込めません'
-      ));
-      return;
-    }
-
-    if(accessToken&&Date.now()<tokenExpiry-60000){
-      resolve(accessToken);
-      return;
-    }
-
-    const client=google.accounts.oauth2.initTokenClient({
-      client_id:GOOGLE_CLIENT_ID,
-      scope:SCOPE,
-      callback:r=>{
-        if(r.error||!r.access_token){
-          reject(Error(
-            r.error_description||r.error||'認証に失敗しました'
-          ));
-          return;
-        }
-
-        accessToken=r.access_token;
-        tokenExpiry=Date.now()+
-          (Number(r.expires_in)||3600)*1000;
-
-        resolve(accessToken);
-      },
-      error_callback:()=>{
-        reject(Error(
-          'Google認証画面が閉じられたか、認証に失敗しました'
-        ));
-      }
-    });
-
-    client.requestAccessToken({
-      prompt:'select_account'
-    });
-  });
-}
-
-/* Google Sheets API */
-async function sheetsAPI(path,method='GET',body=null){
-  const url=
-    'https://sheets.googleapis.com/v4/spreadsheets/'+
-    SPREADSHEET_ID+path;
-
-  const response=await fetch(url,{
-    method,
-    headers:{
-      Authorization:'Bearer '+accessToken,
-      ...(body?{'Content-Type':'application/json'}:{})
-    },
-    ...(body?{body:JSON.stringify(body)}:{})
-  });
-
-  const result=await response.json().catch(()=>({}));
-
-  if(!response.ok){
-    throw Error(
-      result.error?.message||
-      `Google APIエラー (${response.status})`
-    );
-  }
-
+$('gasKeyReset').onclick=()=>{
+  localStorage.removeItem(GAS_KEY);
+  toast('次回送信時に秘密キーを入力してください');
+};
+async function gasSend(secret, groups){
+  const response=await fetch(GAS_URL,{method:'POST',credentials:'omit',
+    headers:{'Content-Type':'text/plain;charset=UTF-8'},
+    body:JSON.stringify({action:'append',secret,groups})});
+  if(!response.ok)throw Error('通信エラー '+response.status);
+  const result=await response.json();
+  if(result.success!==true)throw Error(result.message||'GASエラー');
+  if(typeof result.sheetName!=='string'||!Number.isInteger(result.added)||!Number.isInteger(result.skipped)||!Number.isInteger(result.addedPhotos))throw Error('送信結果を確認できません');
   return result;
-}
-
-/* 実際のシート内容から重複を判定する。送信履歴は参照しない。 */
-function caseKey(values){
-  // C～G列の文字列を完全一致で比較。JSON化して区切り文字の衝突を防ぐ。
-  return JSON.stringify(values.map(v=>String(v??'')));
-}
-
-async function getLeftmostSheet(){
-  const info=await sheetsAPI('?fields=sheets(properties(sheetId,title,index))');
-  const sheets=(info.sheets||[]).map(x=>x.properties).filter(Boolean);
-  if(!sheets.length)throw Error('書き込み先のシートが見つかりません');
-  sheets.sort((a,b)=>(a.index??0)-(b.index??0));
-  return sheets[0];
-}
-
-async function readExistingCases(sheet){
-  const title="'"+sheet.title.replace(/'/g,"''")+"'";
-  const range=encodeURIComponent(title+'!C:G');
-  const result=await sheetsAPI('/values/'+range+'?valueRenderOption=FORMATTED_VALUE');
-  const counts=new Map();
-  for(const row of result.values||[]){
-    const values=Array.from({length:5},(_,i)=>String(row[i]??''));
-    if(values.every(v=>v===''))continue;
-    const key=caseKey(values);
-    counts.set(key,(counts.get(key)||0)+1);
-  }
-  return counts;
-}
-
-function cellValue(v,status){
-  const cell={
-    userEnteredValue:{
-      stringValue:String(v??'')
-    }
-  };
-
-  if(status===2){
-    cell.userEnteredFormat={
-      backgroundColor:{
-        red:1,
-        green:0.55,
-        blue:0.55
-      }
-    };
-  }
-
-  return cell;
-}
-
-function makeSheetRow(c){
-  const values=[
-    cellValue('',0),
-    cellValue('',0)
-  ];
-
-  for(let j=0;j<5;j++){
-    values.push(
-      cellValue(c.values[j],skipType(c,j)==='company'?2:skipType(c,j)?0:c.status[j])
-    );
-  }
-
-  return {values};
-}
-
-/* 写真の送信ID */
-async function photoSourceId(pi){
-  if(sources[pi])return sources[pi];
-
-  /*
-   * 古いバージョンで読み込んだデータの互換処理。
-   * 同じ写真名とデータなら同じIDになる。
-   */
-  const p=data[pi];
-  const source=JSON.stringify({
-    filename:photos[pi]?.name||'',
-    cases:p.cases.map(c=>c.values)
-  });
-
-  const id=await sha256(source);
-  sources[pi]=id;
-  saveSources();
-  return id;
 }
 
 function validateBeforeSend(){
@@ -1238,58 +1077,19 @@ $('sendSheet').onclick=async()=>{
     '送信しますか？'
   ))return;
 
+  const secret=localStorage.getItem(GAS_KEY)||prompt('GASの秘密キーを入力してください');
+  if(!secret)return;
   sending=true;
   $('sendSheet').disabled=true;
   const doneButton=$('sendSheetHere');
   if(doneButton)doneButton.disabled=true;
-  setSheetStatus('Googleアカウントで認証しています…');
-
+  setSheetStatus('GASに送信しています…');
   try{
-    await getGoogleToken();
-    setSheetStatus('一番左のシートと既存の事件を確認しています…');
-
-    const sheet=await getLeftmostSheet();
-    const existing=await readExistingCases(sheet);
-    // 同じ内容の事件が複数存在する場合も件数で比較する。
-    // 今回の送信データ中での出現回数を記録し、既存件数を超えた分だけ追加する。
-    const seen=new Map();
-    let skipped=0;
-    let added=0;
-    let addedPhotos=0;
-
-    for(const {p,i} of validation.active){
-      const pending=[];
-      for(const c of p.cases){
-        const key=caseKey(c.values);
-        const n=(seen.get(key)||0)+1;
-        seen.set(key,n);
-        if(n<=(existing.get(key)||0)){
-          skipped++;
-        }else{
-          pending.push(c);
-        }
-      }
-      if(!pending.length)continue;
-
-      setSheetStatus(
-        `「${sheet.title}」に追記しています… `+
-        `写真 ${i+1} ／ 未登録 ${pending.length}件`
-      );
-      // 写真ごとに空行を入れる。既存データやセル書式は変更しない。
-      const rows=[{values:[]},...pending.map(makeSheetRow)];
-      await sheetsAPI(':batchUpdate','POST',{
-        requests:[{
-          appendCells:{
-            sheetId:sheet.sheetId,
-            rows,
-            fields:'userEnteredValue,userEnteredFormat.backgroundColor'
-          }
-        }]
-      });
-      added+=pending.length;
-      addedPhotos++;
-    }
-
+    const groups=validation.active.map(({p})=>p.cases.map(c=>({values:c.values,status:c.status})));
+    const result=await gasSend(secret,groups);
+    localStorage.setItem(GAS_KEY,secret);
+    const {added,skipped,addedPhotos}=result;
+    const sheet={title:result.sheetName};
     if(added===0){
       setSheetStatus(
         `送信不要：「${sheet.title}」に送信対象の${skipped}件が登録済みです。保留${validation.skippedUnreviewed}件。`
