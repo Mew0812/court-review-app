@@ -406,11 +406,24 @@ function escapeHTML(s){
     "'":'&#39;'
   }[c]));
 }
+/* 自動スキップは現在の文字から判定し、保存済みの手動判定とは分離する。 */
+function normalizeSkip(v){
+  return String(v??'').normalize('NFKC').replace(/\s+/gu,'');
+}
+function skipType(c,j){
+  const f=normalizeSkip(c.values[3]);
+  if(['アビリオ債権回収株式会社','PayPayカード株式会社'].includes(f)
+    && [0,1,3].includes(j))return 'company';
+  if(j===3 && !f && normalizeSkip(c.values[4]) &&
+    /\((?:わ|お|う)\)/u.test(normalizeSkip(c.values[2])))return 'criminal';
+  return null;
+}
 function stats(){
   let total=0,done=0,ok=0,again=0;
   data.forEach(p=>{
     p.cases.forEach(c=>{
-      c.status.forEach(s=>{
+      c.status.forEach((s,j)=>{
+        if(skipType(c,j))return;
         total++;
         if(s===1||s===2){
           done++;
@@ -434,7 +447,7 @@ function allItems(){
   data.forEach((p,pi)=>{
     p.cases.forEach((c,ci)=>{
       cols.forEach((col,j)=>{
-        if(!onlyRecheck||c.status[j]===2){
+        if(!skipType(c,j)&&(!onlyRecheck||c.status[j]===2)){
           arr.push({pi,ci,j,c,col});
         }
       });
@@ -730,17 +743,19 @@ function render(){
 
     const nextItems=allItems();
 
-    if(onlyRecheck){
+    {
       const next=nextItems.findIndex(x=>
         x.pi>pi||
         (x.pi===pi&&
           (x.ci>ci||(x.ci===ci&&x.j>j)))
       );
       cursor=next<0?nextItems.length:next;
-    }else{
-      cursor=Math.min(cursor+1,nextItems.length);
     }
 
+    if(!onlyRecheck && cursor===nextItems.length){
+      const remaining=nextItems.findIndex(x=>x.c.status[x.j]===0);
+      if(remaining>=0)cursor=remaining;
+    }
     render();
     window.scrollTo(0,0);
   }
@@ -929,8 +944,8 @@ $('download').onclick=()=>{
       lines.push([
         i+1,
         ...c.values,
-        ...c.status.map(s=>
-          s===1?'確認済み':
+        ...c.status.map((s,j)=>
+          skipType(c,j)?'自動スキップ':s===1?'確認済み':
           s===2?'再チェック':'未確認'
         )
       ]);
@@ -1130,7 +1145,7 @@ function makeSheetRow(c){
 
   for(let j=0;j<5;j++){
     values.push(
-      cellValue(c.values[j],c.status[j])
+      cellValue(c.values[j],skipType(c,j)==='company'?2:skipType(c,j)?0:c.status[j])
     );
   }
 
@@ -1178,12 +1193,12 @@ function validateBeforeSend(){
         continue;
       }
       // 未確認の文字が残る事件は今回だけ保留し、次回の送信対象にする。
-      if(nonempty.some((hasText,j)=>hasText && c.status[j]!==1 && c.status[j]!==2)){
+      if(nonempty.some((hasText,j)=>hasText && !skipType(c,j) && c.status[j]!==1 && c.status[j]!==2)){
         skippedUnreviewed++;
         continue;
       }
       ready.push(c);
-      rechecks+=nonempty.filter((hasText,j)=>hasText&&c.status[j]===2).length;
+      rechecks+=nonempty.filter((hasText,j)=>hasText&&!skipType(c,j)&&c.status[j]===2).length;
     }
     if(ready.length)active.push({p:{...p,cases:ready},i});
   }
@@ -1216,7 +1231,7 @@ $('sendSheet').onclick=async()=>{
   if(!confirm(
     'スプレッドシートの一番左のシートを確認し、\n'+
     'C～G列が同じ事件は重複登録せず、未登録分だけ追記します。\n'+
-    '再チェックのセルは赤色になります。\n'+
+    '再チェックおよび指定2社の自動スキップのセルは赤色になります。\n'+
     `今回の送信対象：${validation.active.reduce((n,x)=>n+x.p.cases.length,0)}件\n`+
     `未確認のため保留：${validation.skippedUnreviewed}件\n`+
     `全項目空白のため除外：${validation.skippedEmpty}件\n\n`+
@@ -1294,7 +1309,7 @@ $('sendSheet').onclick=async()=>{
       `重複のため除外：${skipped}件\n`+
       `未確認のため保留：${validation.skippedUnreviewed}件\n`+
       `全項目空白で除外：${validation.skippedEmpty}件\n`+
-      '再チェック項目は赤色で表示されます。'
+      '再チェックおよび指定2社の自動スキップ項目は赤色で表示されます。'
     );
   }catch(err){
     setSheetStatus('送信できませんでした：'+err.message);
