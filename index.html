@@ -683,17 +683,17 @@ function render(){
           c.status[j]===2?'再チェック':'未確認'}
       </div>
       <div class="singleActions">
-        <button class="ok
-          ${c.status[j]===1?'selected':''}"
-          id="markOk">確認済み</button>
         <button class="warn
           ${c.status[j]===2?'selected':''}"
           id="markAgain">再チェック</button>
+        <button class="ok
+          ${c.status[j]===1?'selected':''}"
+          id="markOk">確認済み</button>
       </div>
       <div class="reviewBottomActions">
-        <button class="secondary" id="reviewBack">前に戻る</button>
         <button class="secondary originalButton"
           id="openOriginal" ${photo?'':'disabled'}>原本確認</button>
+        <button class="secondary" id="reviewBack">前に戻る</button>
       </div>
     </section>`;
 
