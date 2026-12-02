@@ -14,8 +14,8 @@
     combining:'PCで処理中 ／ 結合JSONを作成中',
     complete:'処理完了', error:'エラー', cancelled:'キャンセル済み'
   };
-  const activePhases = ['uploading', 'queued', 'matching', 'detecting', 'combining'];
-  let token, expires = 0, busy = false, polling = false, receiving = false, db, root = '', uploading = null;
+  const activePhases = ['queued', 'matching', 'detecting', 'combining'];
+  let token, expires = 0, busy = false, polling = false, receiving = false, db, root = '';
   let jobs = [];
   let gis;
 
@@ -187,7 +187,7 @@
     const menu = el('remoteJobs');
     const choice = pick || menu.value;
     menu.replaceChildren(...jobs.map(job => new Option(new Date(job.created).toLocaleString('ja-JP') +
-      '　' + (phases[job.phase] || job.phase), job.name)));
+      '　' + (job.uploadError ? phases.error : phases[job.phase] || job.phase), job.name)));
     if (jobs.some(job => job.name === choice)) menu.value = choice;
   }
   async function submit() {
@@ -215,22 +215,26 @@
     if (pendingInputs(key)) throw new RemoteError('同じ写真とJSONの依頼はすでに処理中です。');
     show('送信中 ／ Google Driveを確認しています。');
     await checkRoot(root);
-    const job = {name:'job-' + nonce(), root, created:Date.now(), phase:'uploading', attempt:'initial',
-      inputKey:key,
-      assets:files.map((file, i) => ({file, name:file.name, size:file.size,
-        key:i < originals.length ? 'photo-' + i : 'text-' + (i - originals.length)}))};
-    jobs.unshift(job);
+    let job = jobs.find(item => item.root === root && item.inputKey === key && item.phase === 'uploading');
+    if (!job) {
+      job = {name:'job-' + nonce(), root, created:Date.now(), phase:'uploading', attempt:'initial',
+        inputKey:key,
+        assets:files.map((file, i) => ({file, name:file.name, size:file.size,
+          key:i < originals.length ? 'photo-' + i : 'text-' + (i - originals.length)}))};
+      jobs.unshift(job);
+    }
+    delete job.uploadError;
     await persist();
     render(job.name);
-    await upload(job);
-  }
-  async function upload(job) {
-    uploading = job;
-    job.pauseUpload = false;
     try {
       await uploadFiles(job);
-    } finally {
-      uploading = null;
+    } catch (error) {
+      if (job.phase === 'uploading') {
+        job.uploadError = true;
+        render(job.name);
+        await persist();
+      }
+      throw error;
     }
   }
   async function uploadFiles(job) {
@@ -245,7 +249,6 @@
     await create({id:folder, name:job.name, parents:[job.root], mimeType:folderType});
     const manifest = [];
     for (const [i, asset] of job.assets.entries()) {
-      if (job.pauseUpload) { show('アップロードを中止しました。再試行で再開できます。'); return; }
       show('送信中 ／ ' + (i+1) + ' / ' + job.assets.length + ' ファイル');
       const sha256 = await hex(await asset.file.arrayBuffer());
       await create({id:assetIds[i], name:asset.key, parents:[folder]}, asset.file);
@@ -253,7 +256,6 @@
     }
     await create({id:control, name:'control.json', mimeType:'application/json', parents:[folder]},
       object({attempt:job.attempt}));
-    if (job.pauseUpload) { show('アップロードを中止しました。再試行で再開できます。'); return; }
     await create({id:ready, name:'request.json', mimeType:'application/json', parents:[folder]},
       object({version:1, job:job.name, control, result, files:manifest}));
     job.phase = 'queued';
@@ -268,18 +270,6 @@
     await call(uploads, '/files/' + file, {uploadType:'media'}, {
       method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(value)});
   }
-  async function retry() {
-    const job = selected();
-    if (!job) return;
-    if (job.phase === 'uploading') { await upload(job); return; }
-    if (job.phase === 'complete') { await poll(true); return; }
-    if (!job.retryAttempt && !['error','cancelled'].includes(job.phase)) return;
-    if (!job.retryAttempt) {
-      job.retryAttempt = nonce();
-      await persist();
-    }
-    await retryControl(job);
-  }
   async function retryControl(job) {
     await control(job, {attempt:job.retryAttempt});
     job.attempt = job.retryAttempt;
@@ -288,12 +278,6 @@
     await persist();
     render(job.name);
     show(phases.queued);
-  }
-  async function cancel() {
-    const job = selected();
-    if (!job || !['queued','matching','detecting','combining'].includes(job.phase)) return;
-    await control(job, {attempt:job.attempt, cancel:true});
-    show('キャンセルを依頼しました。');
   }
   function validate(payload, assets) {
     const filenames = new Set(assets.map(asset => asset.name));
@@ -387,9 +371,9 @@
     }
     show('処理完了。確認を開始できます。');
   }
-  async function poll(force = false) {
+  async function poll() {
     if (!token || !root || document.hidden || document.body.classList.contains('reviewMode') ||
-        polling || (busy && !force)) return;
+        polling || busy) return;
     polling = true;
     try {
       const children = await list(root);
@@ -399,7 +383,7 @@
       const offlineAfter = Math.max(75, Math.min(300, Number(connection.interval) || 10) * 3);
       el('remotePC').textContent = (Date.now()/1000 - stamp < offlineAfter ? 'PC接続中' : 'PCオフライン') +
         (stamp ? ' ／ 最終接続 ' + new Date(stamp*1000).toLocaleString('ja-JP') : '');
-      if (busy && !force) return;
+      if (busy) return;
       const job = selected();
       if (!job || job.root !== root || job.phase === 'uploading') return;
       if (job.retryAttempt) { await retryControl(job); return; }
@@ -414,10 +398,10 @@
         return;
       }
       const status = await (await media(file.id)).json();
-      if (status.attempt !== job.attempt || (busy && !force) || selected() !== job) return;
+      if (status.attempt !== job.attempt || busy || selected() !== job) return;
       job.phase = status.phase;
       await persist();
-      if ((busy && !force) || selected() !== job) return;
+      if (busy || selected() !== job) return;
       render(job.name);
       if (status.phase === 'complete') {
         receiving = true;
@@ -463,14 +447,14 @@
     el('remoteCreate').onclick = run(ensureFolder);
     el('remoteSend').onclick = run(submit);
     el('photos').addEventListener('change', updateSendButton);
-    el('remoteTexts').addEventListener('change', updateSendButton);
-    el('remoteRetry').onclick = run(retry);
-    el('remoteCancel').onclick = () => {
-      if (uploading) {
-        uploading.pauseUpload = true;
-        show('アップロードを中止しています。');
-      } else run(cancel)();
-    };
+    el('remoteChooseTexts').onclick = () => el('remoteTexts').click();
+    function showSelectedTexts() {
+      const files = selectedTexts();
+      el('remoteTextsNames').textContent = files.length ?
+        files.map((file, index) => (index + 1) + '. ' + file.name).join('\n') : '文字起こしJSONは未選択です。';
+      updateSendButton();
+    }
+    el('remoteTexts').addEventListener('change', showSelectedTexts);
     el('remoteJobs').onchange = () => poll().catch(errorText);
     el('remoteRestore').onclick = run(async () => {
       const job = selected();
@@ -502,7 +486,7 @@
     if (saved && !review.photoFiles().length) {
       await useSaved({name:lastReview}, saved);
     }
-    updateSendButton();
+    showSelectedTexts();
   }
   start().catch(errorText);
 })(window.courtCutReview);

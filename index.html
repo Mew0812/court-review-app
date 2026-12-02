@@ -224,6 +224,7 @@ body.reviewMode .singleCrop{
 body.reviewMode #remotePanel{display:none}
 #remotePanel{margin-top:12px}
 #remotePanel input[type=text],#remotePanel select{max-width:100%;box-sizing:border-box}
+#remoteTextsNames{max-width:100%;overflow-wrap:anywhere;white-space:pre-line;margin:.5rem 0}
 </style>
 </head>
 <body>
@@ -257,12 +258,12 @@ body.reviewMode #remotePanel{display:none}
 
   <details id="remotePanel">
     <summary>PCで自動切り抜き</summary>
-    <label>文字起こしJSON <input id="remoteTexts" type="file" accept=".json,application/json" multiple></label>
     <div class="toolbar">
+      <button class="secondary" id="remoteChooseTexts" type="button">文字起こしJSONを選択</button>
+      <input id="remoteTexts" type="file" accept=".json,application/json" multiple class="hidden">
       <button class="secondary" id="remoteSend" disabled>PCに処理を依頼する</button>
-      <button class="secondary" id="remoteCancel">処理依頼をキャンセル</button>
-      <button class="secondary" id="remoteRetry">再試行</button>
     </div>
+    <p id="remoteTextsNames" class="muted" aria-live="polite">文字起こしJSONは未選択です。</p>
     <p id="remotePC" role="status">PCオフライン</p>
     <select id="remoteJobs" aria-label="処理依頼の履歴"></select>
     <p id="remoteState" role="status">Google Driveに接続してください。</p>
@@ -1175,6 +1176,6 @@ window.courtCutReview = Object.freeze({
 render();
 })();
 </script>
-<script src="remote.js?v=2"></script>
+<script src="remote.js?v=3"></script>
 </body>
 </html>
