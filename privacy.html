@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>プライバシーポリシー | 開廷表確認アプリ</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, "Hiragino Sans", "Yu Gothic", sans-serif; color: #172434; background: #f5f7fa; }
+    body { margin: 0; }
+    main { box-sizing: border-box; max-width: 48rem; margin: 2rem auto; padding: clamp(1.25rem, 5vw, 3rem); background: #fff; }
+    h1 { margin: .4rem 0 1rem; font-size: clamp(1.65rem, 6vw, 2.15rem); line-height: 1.3; }
+    h2 { font-size: 1.17rem; line-height: 1.5; margin: 2rem 0 .55rem; }
+    p, li { line-height: 1.8; overflow-wrap: anywhere; }
+    p { margin: 0 0 .85rem; }
+    li + li { margin-top: .5rem; }
+    ul { padding-left: 1.4rem; }
+    a { color: #164d91; text-underline-offset: .2em; }
+    a:focus-visible { outline: 2px solid currentColor; outline-offset: .2em; }
+    .meta { color: #4b5a6c; font-size: .92rem; }
+    nav { display: flex; flex-wrap: wrap; gap: .75rem 1.5rem; border-top: 1px solid #d8e0e9; margin-top: 2rem; padding-top: 1rem; }
+    @media (max-width: 48rem) { main { margin: 0 auto; } }
+  </style>
+</head>
+<body>
+  <main>
+    <p class="meta">開廷表確認アプリ</p>
+    <h1>プライバシーポリシー</h1>
+    <p class="meta">更新日 <time datetime="2026-12-02">2026年12月2日</time></p>
+
+    <p>「開廷表確認アプリ」は、開廷表の原本写真と文字起こしJSONを照合し、確認結果を記録するための個人利用向けアプリです。このポリシーは、ブラウザでの手動照合と、Google Driveを使う任意の遠隔処理に適用します。</p>
+
+    <h2>取り扱うデータ</h2>
+    <p>利用者が選んだ開廷表の原本写真、ファイル名、文字起こしJSON、切り抜き座標、確認・再確認の判定、利用者が修正した文字や枠を取り扱います。文字起こしには、審理予定、事件名、事件番号、当事者名などが含まれる場合があります。これらのデータは、写真と文字起こしの対応付け、切り抜き、照合、確認結果の保存・送信に使います。</p>
+
+    <h2>手動照合と端末内の保存</h2>
+    <p>手動で読み込んだ写真はブラウザで表示します。通常の手動読み込みでは、写真をDriveやスプレッドシートに送信したり、ブラウザの永続ストレージに写真本体を保存したりしません。文字起こし、判定、切り抜き座標、読み込み元を識別する情報などはブラウザのローカルストレージに残るため、作業を再開できます。結果をCSVとして保存した場合、そのファイルは利用者が選んだ端末側の保存先に残ります。</p>
+    <p>遠隔処理版では、依頼の再開と照合のため、原本写真、アップロード完了前の文字起こしJSON、受信した結合JSON、依頼のID・状態、接続設定などをブラウザのIndexedDBに保存します。アップロード完了後、再開用の依頼記録から送信用の文字起こしJSONを外します。</p>
+
+    <h2>Google Driveによる遠隔処理</h2>
+    <p>遠隔処理版で利用者がGoogleアカウントを接続し、処理を依頼した場合に、選択した写真と文字起こしJSONを、本人の非共有の専用Google Driveフォルダへ送信します。Windows PCは、依頼ごとのファイルを受け取り、対応付けと切り抜き範囲の検出を行い、結合JSONを同じ依頼のフォルダへ返します。接続時刻、ジョブID、進捗、エラーなどの処理情報も専用フォルダで扱います。写真や文字起こしを外部のOCRサービスへ送ることはありません。</p>
+    <p>Google OAuthの権限は <code>drive.file</code> です。アプリが作成したファイルなど、アプリに個別に許可されたDrive上のファイルを扱う権限です。ブラウザのOAuthアクセストークンはメモリに保持します。Windowsの更新トークンなどの認証情報は、Windowsのユーザー単位の暗号化で保護します。</p>
+    <p>本アプリは、Google APIから取得したデータを、利用者が依頼した機能の提供に使います。広告、販売、別の目的での提供には使いません。Google APIで受け取る情報の使用と転送には、Limited Use要件を含むGoogle API Services User Data Policyを適用します。<a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a></p>
+
+    <h2>転送用ファイルと保存データの削除</h2>
+    <p>ブラウザが結合JSONを検証して端末内に保存し、受信完了を通知した後、Windowsはその依頼のために作成されたDrive上の写真・文字起こし・結合JSON・処理用ファイルと、PC上の処理用コピーを削除します。Driveの削除はゴミ箱に移さない完全削除です。受信完了の通知が届かない場合や、処理の失敗・キャンセル時は再試行できるように転送用コピーを保持します。通信エラーなどで削除が遅れる場合があります。元の写真やJSONおよびその依頼に関係しないDriveファイルは削除対象になりません。</p>
+    <p>端末に保存された照合データは、アプリの入力消去機能やブラウザのサイトデータ削除で管理できます。遠隔処理でIndexedDBに保存した原本や結合JSONも消去する場合は、ブラウザでこのサイトのサイトデータを削除してください。OAuth連携はGoogleアカウントの接続設定から解除できます。書き出したファイル、Driveに残った失敗・キャンセル済みの依頼、送信先シートのデータは、それぞれの保存先で管理してください。</p>
+
+    <h2>Googleスプレッドシートへの送信</h2>
+    <p>利用者が送信を選び確認した場合、送信対象の事件についてC～G列の文字と確認状態を、Google Apps Scriptを通じて指定先のGoogleスプレッドシートに送ります。この操作で原本写真や切り抜き座標は送信しません。送信時に使うApps Script用のキーは、送信成功後にブラウザのローカルストレージに保存され、「送信キーを変更」で消去できます。シートに記録済みのデータは、Driveの転送用ファイルを削除しても残ります。</p>
+
+    <h2>外部サービスと問い合わせ</h2>
+    <p>公開ページの配信にはGitHub Pagesを利用しています。Google Drive、Google Apps Script、Googleスプレッドシートには、Googleのプライバシーポリシーなどが適用されます。文字起こしを外部サービスで作成する場合は、そのサービスへの提供を利用者自身が判断してください。本アプリが自動で文字起こしサービスへ送信することはありません。データの取り扱いについては、Googleの認証画面に表示されるサポート連絡先へお問い合わせください。<a href="https://policies.google.com/privacy?hl=ja">Googleのプライバシーポリシー</a></p>
+
+    <nav aria-label="関連ページ">
+      <a href="./">開廷表確認アプリ</a>
+      <a href="terms.html">利用規約</a>
+    </nav>
+  </main>
+</body>
+</html>
