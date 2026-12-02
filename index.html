@@ -223,8 +223,19 @@ body.reviewMode .singleCrop{
 .originalScroll{touch-action:pan-x pan-y pinch-zoom}
 body.reviewMode #remotePanel{display:none}
 #remotePanel{margin-top:12px}
+#remotePanel h2{font-size:17px;margin:0 0 8px}
 #remotePanel select{max-width:100%;box-sizing:border-box}
 #remoteTextsNames{max-width:100%;overflow-wrap:anywhere;white-space:pre-line;margin:.5rem 0}
+.mainActionGrid{
+  display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
+  grid-auto-rows:1fr;gap:8px;
+}
+.mainActionGrid>.btn,.mainActionGrid>button{
+  display:grid;place-items:center;width:100%;min-width:0;min-height:48px;
+  padding:8px;text-align:center;white-space:normal;overflow-wrap:anywhere;line-height:1.35;
+}
+.driveConnection{margin-bottom:8px}
+#remotePC{margin:0;flex:1 1 10rem;min-width:0;overflow-wrap:anywhere}
 .screenBar{display:flex;gap:12px;align-items:center;margin-bottom:12px}
 .mainScreenBar{justify-content:flex-end}
 body.reviewMode .mainScreenBar{display:none}
@@ -257,44 +268,26 @@ body.reviewMode .mainScreenBar{display:none}
   </button>
 </div>
 <section class="card">
-  <div class="toolbar">
+  <div class="mainActionGrid" aria-label="主な操作">
     <label class="btn secondary" for="photos">写真を追加</label>
-    <input id="photos" type="file" accept="image/*"
-      multiple class="hidden">
-
-    <label class="btn secondary" for="json">
-      照合用JSONを読み込む
-    </label>
-    <input id="json" type="file"
-      accept=".json,application/json" class="hidden">
-
-    <button class="secondary" id="startReview">
-      確認を開始
-    </button>
-    <button class="secondary hidden" id="download">
-      結果をCSV保存
-    </button>
-    <button class="secondary" id="sendSheet">
-      スプレッドシートに送信
-    </button>
+    <button class="secondary" id="remoteChooseTexts" type="button">文字起こしJSONを選択</button>
+    <button class="secondary" id="remoteSend" type="button" disabled>PCに処理を依頼</button>
+    <button class="secondary" id="startReview" type="button">確認を開始</button>
   </div>
+  <input id="photos" type="file" accept="image/*" multiple class="hidden">
+  <input id="remoteTexts" type="file" accept=".json,application/json" multiple class="hidden">
+  <p id="remoteTextsNames" class="muted" aria-live="polite">文字起こしJSONは未選択です。</p>
+  <button class="secondary hidden" id="download">結果をCSV保存</button>
 
-  <details id="remotePanel">
-    <summary>PCで自動切り抜き</summary>
-    <div class="toolbar">
-      <button class="secondary" id="remoteChooseTexts" type="button">文字起こしJSONを選択</button>
-      <input id="remoteTexts" type="file" accept=".json,application/json" multiple class="hidden">
-      <button class="secondary" id="remoteSend" disabled>PCに処理を依頼する</button>
+  <section id="remotePanel" aria-labelledby="remoteTitle">
+    <h2 id="remoteTitle">PCで自動切り抜き</h2>
+    <div class="toolbar driveConnection">
+      <p id="remotePC" role="status">PCオフライン</p>
+      <button class="secondary" id="remoteConnect" type="button">Google Driveに接続</button>
     </div>
-    <p id="remoteTextsNames" class="muted" aria-live="polite">文字起こしJSONは未選択です。</p>
-    <p id="remotePC" role="status">PCオフライン</p>
     <select id="remoteJobs" aria-label="処理依頼の履歴"></select>
     <p id="remoteState" role="status">Google Driveに接続してください。</p>
-  </details>
-
-  <div id="sheetStatus">
-    送信先：開廷表 ／ 一番左のシート
-  </div>
+  </section>
 
   <div class="toolbar" style="margin-top:12px">
     <span id="count" class="count">
@@ -324,7 +317,7 @@ body.reviewMode .mainScreenBar{display:none}
 
 <section class="card" id="empty">
   <h2>まず写真を追加してください</h2>
-  <p>「写真を追加」と「照合用JSONを読み込む」を使用してください。</p>
+  <p>「写真を追加」で原本を選んでください。照合用JSONを手動で読み込む場合は、右上の設定から利用できます。</p>
 </section>
 
 <div id="originalModal" class="hidden"
@@ -355,13 +348,19 @@ body.reviewMode .mainScreenBar{display:none}
       <span>専用フォルダID</span>
       <input id="remoteFolder" type="text" autocomplete="off" autocapitalize="none" spellcheck="false">
     </label>
-    <button class="secondary" id="remoteConnect" type="button">Google Driveに接続</button>
     <button class="secondary" id="remoteCreate" type="button">専用フォルダを作成</button>
     <p id="settingsDriveState" role="status"></p>
   </section>
   <section class="card settingsCard" aria-labelledby="sheetSettingsTitle">
     <h2 id="sheetSettingsTitle">スプレッドシートの設定</h2>
     <button class="secondary" id="gasKeyReset" type="button">送信キーを変更</button>
+    <button class="secondary" id="sendSheet" type="button">スプレッドシートに送信</button>
+    <div id="sheetStatus">送信先：開廷表 ／ 一番左のシート</div>
+  </section>
+  <section class="card settingsCard" aria-labelledby="manualImportTitle">
+    <h2 id="manualImportTitle">手動読み込み</h2>
+    <label class="btn secondary" for="json">照合用JSONを読み込む</label>
+    <input id="json" type="file" accept=".json,application/json" class="hidden">
   </section>
 </main>
 
