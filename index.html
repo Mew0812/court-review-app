@@ -259,7 +259,7 @@ body.reviewMode #remotePanel{display:none}
     <summary>PCで自動切り抜き</summary>
     <label>文字起こしJSON <input id="remoteTexts" type="file" accept=".json,application/json" multiple></label>
     <div class="toolbar">
-      <button class="secondary" id="remoteSend">PCに処理を依頼する</button>
+      <button class="secondary" id="remoteSend" disabled>PCに処理を依頼する</button>
       <button class="secondary" id="remoteCancel">処理依頼をキャンセル</button>
       <button class="secondary" id="remoteRetry">再試行</button>
     </div>
@@ -780,7 +780,7 @@ function render(){
 
 /* 写真の読み込み */
 $('photos').onchange=e=>{
-  loadPhotoFiles([...e.target.files]);
+  loadPhotoFiles(Array.from(e.target.files || []));
   e.target.value='';
 };
 
@@ -1156,9 +1156,25 @@ $('sendSheet').onclick=async()=>{
   }
 };
 
+window.courtCutReview = Object.freeze({
+  photoFiles: () => photos.map(photo => photo.file),
+  loadPhotoFiles,
+  loadReviewJSON,
+  columns: Object.freeze([...cols]),
+  requiredCrop(row, index) {
+    return Boolean(String(row[cols[index]] ?? '').trim()) &&
+      !skipType(newCase(cols.map(col => row[col] ?? '')), index);
+  },
+  snapshot: () => ({data, crops, sources, moved}),
+  restore(snapshot = {data:[], crops:[], sources:{}, moved:{}}) {
+    ({data, crops, sources, moved} = snapshot);
+  },
+  saveState() { save(); saveCrops(); saveMoves(); saveSources(); }
+});
+
 render();
 })();
 </script>
-<script src="remote.js"></script>
+<script src="remote.js?v=2"></script>
 </body>
 </html>

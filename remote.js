@@ -1,5 +1,5 @@
 /* Google Drive automation for the preparation screen. Tokens stay in memory. */
-(() => {
+(review => {
   const el = id => document.getElementById(id);
   const folderType = 'application/vnd.google-apps.folder';
   const api = 'https://www.googleapis.com/drive/v3';
@@ -8,10 +8,14 @@
   const scope = 'https://www.googleapis.com/auth/drive.file';
   const idPattern = /^[\w-]{10,160}$/;
   const phases = {
-    queued:'処理待ち', matching:'写真とJSONを対応付け中', detecting:'切り抜き範囲を検出中',
-    combining:'結合JSONを作成中', complete:'処理完了', error:'エラー', cancelled:'キャンセル済み'
+    uploading:'送信中', queued:'PCの処理待ち',
+    matching:'PCで処理中 ／ 写真とJSONを対応付け中',
+    detecting:'PCで処理中 ／ 切り抜き範囲を検出中',
+    combining:'PCで処理中 ／ 結合JSONを作成中',
+    complete:'処理完了', error:'エラー', cancelled:'キャンセル済み'
   };
-  let token, expires = 0, busy = false, db, root = '', uploading = null;
+  const activePhases = ['uploading', 'queued', 'matching', 'detecting', 'combining'];
+  let token, expires = 0, busy = false, polling = false, receiving = false, db, root = '', uploading = null;
   let jobs = [];
   let gis;
 
@@ -40,6 +44,19 @@
   const hex = async buffer => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', buffer)),
     n => n.toString(16).padStart(2, '0')).join('');
   const show = text => { el('remoteState').textContent = text; };
+  if (!review) {
+    show('エラー ／ 写真選択機能を読み込めませんでした。アプリを開き直してください。');
+    return;
+  }
+  class RemoteError extends Error {}
+  const selectedTexts = () => Array.from(el('remoteTexts').files || []);
+  const inputKey = (originals, texts) => JSON.stringify([originals, texts].map(files =>
+    files.map(file => [file.name, file.size, file.lastModified])));
+  const pendingInputs = key => jobs.some(job =>
+    job.root === root && job.inputKey === key && activePhases.includes(job.phase));
+  function updateSendButton() {
+    el('remoteSend').disabled = busy || receiving || pendingInputs(inputKey(review.photoFiles(), selectedTexts()));
+  }
 
   async function call(base, route, params, options = {}) {
     if (!token || Date.now() >= expires) throw Error('Google Driveに再接続してください。');
@@ -47,12 +64,20 @@
     url.search = new URLSearchParams(params || {});
     let response;
     for (let attempt = 0; attempt < 3; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 45000);
       try {
-        response = await fetch(url, { ...options, signal: AbortSignal.timeout(45000),
+        response = await fetch(url, { ...options, signal: controller.signal,
           headers: {Authorization: 'Bearer ' + token, ...options.headers} });
         if (![429, 500, 502, 503, 504].includes(response.status)) break;
       } catch (error) {
-        if (attempt === 2) throw Error('通信を再開してから再試行してください。');
+        if (attempt === 2) {
+          throw new RemoteError(controller.signal.aborted ?
+            'Google Driveからの応答が時間内に届きませんでした。再試行してください。' :
+            'Google Driveに通信できません。通信状態を確認して再試行してください。');
+        }
+      } finally {
+        clearTimeout(timer);
       }
       await new Promise(resolve => setTimeout(resolve, 700 * 2 ** attempt));
     }
@@ -62,7 +87,14 @@
       throw Error('Google Driveの認証期限が切れました。再接続してください。');
     }
     if (!response.ok) {
-      const error = Error('Google Driveとの通信に失敗しました（' + response.status + '）。');
+      const messages = {
+        400:'Google Driveが送受信の要求を受け付けませんでした。',
+        403:'Google Driveがアクセスを拒否しました。同じGoogleアカウント、専用フォルダの権限、空き容量を確認してください。',
+        404:'Google Driveで必要なファイルまたは専用フォルダが見つかりません。',
+        429:'Google Driveの利用制限に達しました。少し待って再試行してください。'
+      };
+      const error = new RemoteError(
+        (messages[response.status] || 'Google Driveのサーバーとの通信に失敗しました。') + '（HTTP ' + response.status + '）');
       error.status = response.status;
       throw error;
     }
@@ -78,7 +110,7 @@
         fields:'nextPageToken,files(' + fields + ')', pageSize:1000};
       if (pageToken) params.pageToken = pageToken;
       const page = await json(api, '/files', params);
-      files.push(...page.files.filter(file => file.ownedByMe && !file.shared));
+      files.push(...(page.files || []).filter(file => file.ownedByMe && !file.shared));
       pageToken = page.nextPageToken;
     } while (pageToken);
     return files;
@@ -155,21 +187,36 @@
     const menu = el('remoteJobs');
     const choice = pick || menu.value;
     menu.replaceChildren(...jobs.map(job => new Option(new Date(job.created).toLocaleString('ja-JP') +
-      '　' + (phases[job.phase] || (job.phase === 'uploading' ? 'アップロード中' : job.phase)), job.name)));
+      '　' + (phases[job.phase] || job.phase), job.name)));
     if (jobs.some(job => job.name === choice)) menu.value = choice;
   }
   async function submit() {
-    await checkRoot(root);
-    const originals = photos.map(photo => photo.file);
-    const texts = [...el('remoteTexts').files];
-    if (!originals.length || originals.some(file => !file) || !texts.length) {
-      throw Error('原本写真と遠隔処理用の文字起こしJSONを選択してください。');
+    const originals = review.photoFiles();
+    const texts = selectedTexts();
+    if (!originals.length && !texts.length) {
+      throw new RemoteError('「写真を追加」で原本写真を選び、遠隔処理欄で文字起こしJSONを選んでください。');
+    }
+    if (!originals.length) throw new RemoteError('原本写真が未選択です。「写真を追加」で選んでください。');
+    if (!texts.length) throw new RemoteError('文字起こしJSONが未選択です。遠隔処理欄で選んでください。');
+    if (originals.some(file => !/\.(?:jpe?g|png|hei[cf])$/i.test(file.name))) {
+      throw new RemoteError('原本写真はJPEG、PNG、HEIC、HEIFのいずれかを選んでください。');
+    }
+    if (texts.some(file => !/\.json$/i.test(file.name))) {
+      throw new RemoteError('文字起こしには拡張子が .json のファイルを選んでください。');
+    }
+    if ([originals, texts].some(files => new Set(files.map(file => file.name.toLowerCase())).size !== files.length)) {
+      throw new RemoteError('同名の写真またはJSONが含まれています。名前を区別してから選び直してください。');
     }
     const files = [...originals, ...texts];
     if (originals.length > 500 || files.length > 550 ||
         files.some(file => !file.size || file.size > 50_000_000) ||
-        files.reduce((sum, file) => sum + file.size, 0) > 512_000_000) throw Error('ファイル数または容量が上限を超えています。');
+        files.reduce((sum, file) => sum + file.size, 0) > 512_000_000) throw new RemoteError('ファイル数または容量が上限を超えています。');
+    const key = inputKey(originals, texts);
+    if (pendingInputs(key)) throw new RemoteError('同じ写真とJSONの依頼はすでに処理中です。');
+    show('送信中 ／ Google Driveを確認しています。');
+    await checkRoot(root);
     const job = {name:'job-' + nonce(), root, created:Date.now(), phase:'uploading', attempt:'initial',
+      inputKey:key,
       assets:files.map((file, i) => ({file, name:file.name, size:file.size,
         key:i < originals.length ? 'photo-' + i : 'text-' + (i - originals.length)}))};
     jobs.unshift(job);
@@ -187,6 +234,7 @@
     }
   }
   async function uploadFiles(job) {
+    show('送信中 ／ 転送ファイルを準備しています。');
     await checkRoot(job.root);
     if (!job.ids) {
       const response = await json(api, '/files/generateIds', {count:job.assets.length+4, space:'drive'});
@@ -198,7 +246,7 @@
     const manifest = [];
     for (const [i, asset] of job.assets.entries()) {
       if (job.pauseUpload) { show('アップロードを中止しました。再試行で再開できます。'); return; }
-      show('アップロード中 ' + (i+1) + ' / ' + job.assets.length);
+      show('送信中 ／ ' + (i+1) + ' / ' + job.assets.length + ' ファイル');
       const sha256 = await hex(await asset.file.arrayBuffer());
       await create({id:assetIds[i], name:asset.key, parents:[folder]}, asset.file);
       manifest.push({id:assetIds[i], key:asset.key, name:asset.name, size:asset.size, sha256});
@@ -212,7 +260,7 @@
     job.assets = job.assets.filter(asset => asset.key.startsWith('photo'));
     await persist();
     render(job.name);
-    show('処理待ち');
+    show(phases.queued);
   }
   async function control(job, value) {
     const file = job.ids?.[1];
@@ -239,7 +287,7 @@
     job.phase = 'queued';
     await persist();
     render(job.name);
-    show('処理待ち');
+    show(phases.queued);
   }
   async function cancel() {
     const job = selected();
@@ -258,11 +306,10 @@
           !Array.isArray(photo.cases)) throw Error('結合JSONの写真の対応が正しくありません。');
       names.add(photo.filename);
       for (const row of photo.cases) {
-        if (!row || cols.some(col => row[col] != null && typeof row[col] !== 'string')) throw Error('文字起こしの形式が不正です。');
-        const item = newCase(cols.map(col => row[col] ?? ''));
-        for (const [index, col] of cols.entries()) {
+        if (!row || review.columns.some(col => row[col] != null && typeof row[col] !== 'string')) throw Error('文字起こしの形式が不正です。');
+        for (const [index, col] of review.columns.entries()) {
           if (row.crops?.[col] === undefined) {
-            if (String(row[col] ?? '').trim() && !skipType(item, index)) throw Error('必要な切り抜き座標がありません。');
+            if (review.requiredCrop(row, index)) throw Error('必要な切り抜き座標がありません。');
             continue;
           }
           const box = row.crops[col];
@@ -274,43 +321,50 @@
   }
   async function useSaved(job, saved) {
     const previous = await read('lastReview');
-    const originalFiles = photos.map(photo => photo.file);
-    const snapshot = {data, crops, sources, moved};
+    const originalFiles = review.photoFiles();
+    const snapshot = review.snapshot();
     if (previous !== job.name) {
-      if (!previous && data.some(photo => photo.cases.length) &&
+      const hasCases = snapshot.data.some(photo => photo.cases.length);
+      if (!previous && hasCases &&
           !confirm('現在の照合作業から遠隔処理の結果に切り替えますか？')) {
         throw Error('端末に結果を保存しました。「端末内の結果を開く」で切り替えられます。');
       }
       if (previous) await write('review:' + previous, snapshot);
-      else if (data.some(photo => photo.cases.length)) {
+      else if (hasCases) {
         await write('review:manual', {...snapshot, originals:originalFiles});
       }
       const prior = await read('review:' + job.name);
-      ({data, crops, sources, moved} = prior || {data:[], crops:[], sources:{}, moved:{}});
+      review.restore(prior);
     }
     try {
-      loadPhotoFiles(saved.assets.map(asset => asset.file));
-      if (!await loadReviewJSON(new File([saved.raw], saved.result, {type:'application/json'}))) {
+      review.loadPhotoFiles(saved.assets.map(asset => asset.file));
+      if (!await review.loadReviewJSON(new File([saved.raw], saved.result, {type:'application/json'}))) {
         throw Error('照合アプリに結果を読み込めませんでした。');
       }
       await write('lastReview', job.name);
     } catch (error) {
-      ({data, crops, sources, moved} = snapshot);
-      loadPhotoFiles(originalFiles);
-      save(); saveCrops(); saveMoves(); saveSources();
+      review.restore(snapshot);
+      review.loadPhotoFiles(originalFiles);
+      review.saveState();
       throw error;
     }
   }
   async function receive(job, status, files) {
     let saved = await read('result:' + job.name);
     if (!saved || saved.sha256 !== status.sha256) {
-      show('受信中');
+      show('結果を受信中');
       const result = files.find(file => file.name === status.result);
       if (!result) throw Error('結合JSONを取得できません。再試行してください。');
       const bytes = await (await media(result.id)).arrayBuffer();
       if (await hex(bytes) !== status.sha256) throw Error('結合JSONの整合性を確認できません。');
       const raw = new TextDecoder('utf-8', {fatal:true}).decode(bytes);
-      validate(JSON.parse(raw), job.assets);
+      let payload;
+      try {
+        payload = JSON.parse(raw);
+      } catch {
+        throw new RemoteError('受信した結合JSONの形式が不正です。');
+      }
+      validate(payload, job.assets);
       saved = {raw, result:status.result, sha256:status.sha256, assets:job.assets};
       await write('result:' + job.name, saved);
     }
@@ -334,8 +388,9 @@
     show('処理完了。確認を開始できます。');
   }
   async function poll(force = false) {
-    if (!token || !root || document.hidden || document.body.classList.contains('reviewMode') || (busy && !force)) return;
-    if (!force) busy = true;
+    if (!token || !root || document.hidden || document.body.classList.contains('reviewMode') ||
+        polling || (busy && !force)) return;
+    polling = true;
     try {
       const children = await list(root);
       const heartbeat = children.find(file => file.name === 'heartbeat.json');
@@ -344,6 +399,7 @@
       const offlineAfter = Math.max(75, Math.min(300, Number(connection.interval) || 10) * 3);
       el('remotePC').textContent = (Date.now()/1000 - stamp < offlineAfter ? 'PC接続中' : 'PCオフライン') +
         (stamp ? ' ／ 最終接続 ' + new Date(stamp*1000).toLocaleString('ja-JP') : '');
+      if (busy && !force) return;
       const job = selected();
       if (!job || job.root !== root || job.phase === 'uploading') return;
       if (job.retryAttempt) { await retryControl(job); return; }
@@ -352,26 +408,48 @@
       if (!folder) return;
       const files = await list(folder.id);
       const file = files.find(entry => entry.name === 'status.json');
-      if (!file) { if (job.received) show('処理完了。一時ファイルの削除中です。'); return; }
+      if (!file) {
+        if (job.received) show('処理完了。一時ファイルの削除中です。');
+        else if (job.phase === 'queued') show(phases.queued);
+        return;
+      }
       const status = await (await media(file.id)).json();
-      if (status.attempt !== job.attempt) return;
+      if (status.attempt !== job.attempt || (busy && !force) || selected() !== job) return;
       job.phase = status.phase;
       await persist();
+      if ((busy && !force) || selected() !== job) return;
       render(job.name);
-      show((phases[status.phase] || '処理待ち') +
-        (status.phase === 'detecting' && status.total ? ' ／ ' + status.total + '枚中' + status.done + '枚完了' : '') +
-        (status.error ? ' ／ ' + status.error : ''));
-      if (status.phase === 'complete') await receive(job, status, files);
+      if (status.phase === 'complete') {
+        receiving = true;
+        updateSendButton();
+        try {
+          await receive(job, status, files);
+        } finally {
+          receiving = false;
+        }
+      } else {
+        show((phases[status.phase] || phases.queued) +
+          (status.phase === 'detecting' && status.total ? ' ／ ' + status.total + '枚中' + status.done + '枚完了' : '') +
+          (status.error ? ' ／ ' + status.error : ''));
+      }
     } finally {
-      if (!force) busy = false;
+      polling = false;
+      updateSendButton();
     }
   }
-  const errorText = error => show('エラー ／ ' + (error instanceof Error ? error.message : 'もう一度お試しください。'));
+  function errorText(error) {
+    let message = '処理を続けられませんでした。写真とJSONの選択、通信状態を確認して再試行してください。';
+    if (error instanceof RemoteError || /^[\u3000-\u9fff]/u.test(error?.message || '')) message = error.message;
+    if (error?.name === 'QuotaExceededError') message = '端末の保存容量が不足しています。空き容量を確保して再試行してください。';
+    if (error?.name === 'NotReadableError') message = '選択したファイルを読み取れません。選び直して再試行してください。';
+    show('エラー ／ ' + message);
+  }
   const run = action => async () => {
-    if (busy) return;
+    if (busy || receiving) return;
     busy = true;
+    updateSendButton();
     try { await action(); } catch (error) { errorText(error); }
-    finally { busy = false; }
+    finally { busy = false; updateSendButton(); }
   };
   async function start() {
     db = await database();
@@ -384,6 +462,8 @@
     el('remoteConnect').onclick = run(connect);
     el('remoteCreate').onclick = run(ensureFolder);
     el('remoteSend').onclick = run(submit);
+    el('photos').addEventListener('change', updateSendButton);
+    el('remoteTexts').addEventListener('change', updateSendButton);
     el('remoteRetry').onclick = run(retry);
     el('remoteCancel').onclick = () => {
       if (uploading) {
@@ -405,21 +485,24 @@
       const manual = await read('review:manual');
       if (!manual) throw Error('切り替え前の手動作業がありません。');
       const previous = await read('lastReview');
-      if (previous) await write('review:' + previous, {data, crops, sources, moved});
-      ({data, crops, sources, moved} = manual);
-      loadPhotoFiles(manual.originals.filter(Boolean));
-      save(); saveCrops(); saveMoves(); saveSources();
+      if (previous) await write('review:' + previous, review.snapshot());
+      review.restore(manual);
+      review.loadPhotoFiles(manual.originals.filter(Boolean));
+      review.saveState();
       await write('lastReview', null);
       show('切り替え前の手動作業を開きました。');
     });
     const check = () => poll().catch(errorText);
     setInterval(check, 10000);
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('pageshow', check);
     const lastReview = await read('lastReview');
     const saved = lastReview && await read('result:' + lastReview);
     document.addEventListener('courtcut-review-cleared', () => write('lastReview', null).catch(errorText));
-    if (saved && !photos.length) {
+    if (saved && !review.photoFiles().length) {
       await useSaved({name:lastReview}, saved);
     }
+    updateSendButton();
   }
   start().catch(errorText);
-})();
+})(window.courtCutReview);
