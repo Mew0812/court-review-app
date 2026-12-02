@@ -44,6 +44,10 @@
   const hex = async buffer => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', buffer)),
     n => n.toString(16).padStart(2, '0')).join('');
   const show = text => { el('remoteState').textContent = text; };
+  const showDrive = text => {
+    el('settingsDriveState').textContent = text;
+    show(text);
+  };
   if (!review) {
     show('エラー ／ 写真選択機能を読み込めませんでした。アプリを開き直してください。');
     return;
@@ -170,18 +174,19 @@
     root = el('remoteFolder').value.trim();
     if (root) await checkRoot(root);
     await write('config', {client, root});
-    show(root ? 'Google Driveに接続しました。' : '専用フォルダを作成してください。');
+    showDrive(root ? 'Google Driveに接続しました。' : '専用フォルダを作成してください。');
   }
   async function ensureFolder() {
     if (root) {
       await checkRoot(root);
+      showDrive('設定済みの専用フォルダを使用できます。');
       return;
     }
     const folder = await create({name:'CourtCut Remote', mimeType:folderType});
     root = folder.id;
     el('remoteFolder').value = root;
     await write('config', {client:el('remoteClient').value.trim(), root});
-    show('専用フォルダを作成しました。表示されたIDをWindows側に設定してください。');
+    showDrive('専用フォルダを作成しました。表示されたIDをWindows側に設定してください。');
   }
   function render(pick) {
     const menu = el('remoteJobs');
@@ -311,7 +316,7 @@
       const hasCases = snapshot.data.some(photo => photo.cases.length);
       if (!previous && hasCases &&
           !confirm('現在の照合作業から遠隔処理の結果に切り替えますか？')) {
-        throw Error('端末に結果を保存しました。「端末内の結果を開く」で切り替えられます。');
+        throw Error('端末に結果を保存しました。現在の照合作業を続けます。');
       }
       if (previous) await write('review:' + previous, snapshot);
       else if (hasCases) {
@@ -421,18 +426,18 @@
       updateSendButton();
     }
   }
-  function errorText(error) {
+  function errorText(error, showMessage = show) {
     let message = '処理を続けられませんでした。写真とJSONの選択、通信状態を確認して再試行してください。';
     if (error instanceof RemoteError || /^[\u3000-\u9fff]/u.test(error?.message || '')) message = error.message;
     if (error?.name === 'QuotaExceededError') message = '端末の保存容量が不足しています。空き容量を確保して再試行してください。';
     if (error?.name === 'NotReadableError') message = '選択したファイルを読み取れません。選び直して再試行してください。';
-    show('エラー ／ ' + message);
+    showMessage('エラー ／ ' + message);
   }
-  const run = action => async () => {
+  const run = (action, onError = errorText) => async () => {
     if (busy || receiving) return;
     busy = true;
     updateSendButton();
-    try { await action(); } catch (error) { errorText(error); }
+    try { await action(); } catch (error) { onError(error); }
     finally { busy = false; updateSendButton(); }
   };
   async function start() {
@@ -443,8 +448,9 @@
     el('remoteFolder').value = root;
     el('remoteClient').value = config.client || '';
     render();
-    el('remoteConnect').onclick = run(connect);
-    el('remoteCreate').onclick = run(ensureFolder);
+    const showDriveError = error => errorText(error, showDrive);
+    el('remoteConnect').onclick = run(connect, showDriveError);
+    el('remoteCreate').onclick = run(ensureFolder, showDriveError);
     el('remoteSend').onclick = run(submit);
     el('photos').addEventListener('change', updateSendButton);
     el('remoteChooseTexts').onclick = () => el('remoteTexts').click();
@@ -456,26 +462,6 @@
     }
     el('remoteTexts').addEventListener('change', showSelectedTexts);
     el('remoteJobs').onchange = () => poll().catch(errorText);
-    el('remoteRestore').onclick = run(async () => {
-      const job = selected();
-      const saved = job && await read('result:' + job.name);
-      if (!saved) throw Error('端末内に保存された結果がありません。');
-      await useSaved(job, saved);
-      job.deferReview = false;
-      job.received = true;
-      await persist();
-    });
-    el('remoteRestoreManual').onclick = run(async () => {
-      const manual = await read('review:manual');
-      if (!manual) throw Error('切り替え前の手動作業がありません。');
-      const previous = await read('lastReview');
-      if (previous) await write('review:' + previous, review.snapshot());
-      review.restore(manual);
-      review.loadPhotoFiles(manual.originals.filter(Boolean));
-      review.saveState();
-      await write('lastReview', null);
-      show('切り替え前の手動作業を開きました。');
-    });
     const check = () => poll().catch(errorText);
     setInterval(check, 10000);
     document.addEventListener('visibilitychange', check);

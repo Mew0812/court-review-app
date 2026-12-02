@@ -223,8 +223,23 @@ body.reviewMode .singleCrop{
 .originalScroll{touch-action:pan-x pan-y pinch-zoom}
 body.reviewMode #remotePanel{display:none}
 #remotePanel{margin-top:12px}
-#remotePanel input[type=text],#remotePanel select{max-width:100%;box-sizing:border-box}
+#remotePanel select{max-width:100%;box-sizing:border-box}
 #remoteTextsNames{max-width:100%;overflow-wrap:anywhere;white-space:pre-line;margin:.5rem 0}
+.screenBar{display:flex;gap:12px;align-items:center;margin-bottom:12px}
+.mainScreenBar{justify-content:flex-end}
+body.reviewMode .mainScreenBar{display:none}
+.iconButton{display:inline-grid;place-items:center;width:44px;height:44px;padding:0;flex:none}
+.iconButton svg{width:22px;height:22px}
+#settingsView h1{margin:0}
+#settingsView h2{margin:0;font-size:17px}
+.settingsCard{display:grid;gap:12px;justify-items:start}
+.settingsField{display:grid;gap:6px;width:100%}
+.settingsField span{font-weight:700}
+.settingsField input{
+  width:100%;border:1px solid #b9c8dc;border-radius:8px;
+  padding:10px;font:inherit;color:inherit;background:#fff;
+}
+#settingsDriveState{margin:0;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -232,7 +247,15 @@ body.reviewMode #remotePanel{display:none}
 <h1>開廷表｜画像と文字起こしの照合</h1>
 </header>
 
-<main>
+<main id="mainView">
+<div class="screenBar mainScreenBar">
+  <button class="secondary iconButton" id="openSettings" type="button" aria-label="設定" aria-controls="settingsView">
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 3h4l.5 2.3 1.5.9 2.2-.7 2 3.4-1.7 1.6v1.8l1.7 1.6-2 3.4-2.2-.7-1.5.9-.5 2.3h-4l-.5-2.3-1.5-.9-2.2.7-2-3.4 1.7-1.6v-1.8L3.8 8.9l2-3.4 2.2.7 1.5-.9L10 3z" transform="translate(0 1)"/>
+      <circle cx="12" cy="12" r="3"/>
+    </svg>
+  </button>
+</div>
 <section class="card">
   <div class="toolbar">
     <label class="btn secondary" for="photos">写真を追加</label>
@@ -267,18 +290,8 @@ body.reviewMode #remotePanel{display:none}
     <p id="remotePC" role="status">PCオフライン</p>
     <select id="remoteJobs" aria-label="処理依頼の履歴"></select>
     <p id="remoteState" role="status">Google Driveに接続してください。</p>
-    <button class="secondary" id="remoteRestore">端末内の結果を開く</button>
-    <button class="secondary" id="remoteRestoreManual">切り替え前の手動作業を開く</button>
-    <details>
-      <summary>Google Driveの設定</summary>
-      <label>Web用OAuthクライアントID <input id="remoteClient" type="text" autocomplete="off"></label>
-      <label>専用フォルダID <input id="remoteFolder" type="text" autocomplete="off"></label>
-      <button class="secondary" id="remoteConnect">Google Driveに接続</button>
-      <button class="secondary" id="remoteCreate">専用フォルダを作成</button>
-    </details>
   </details>
 
-  <button class="secondary" id="gasKeyReset" style="margin-top:10px">送信キーを変更</button>
   <div id="sheetStatus">
     送信先：開廷表 ／ 一番左のシート
   </div>
@@ -314,8 +327,6 @@ body.reviewMode #remotePanel{display:none}
   <p>「写真を追加」と「照合用JSONを読み込む」を使用してください。</p>
 </section>
 
-<div id="toast" role="status"></div>
-
 <div id="originalModal" class="hidden"
   role="dialog" aria-modal="true" aria-label="原本写真">
   <div class="originalScroll">
@@ -325,6 +336,36 @@ body.reviewMode #remotePanel{display:none}
 </div>
 </main>
 
+<main id="settingsView" aria-labelledby="settingsTitle" hidden>
+  <div class="screenBar">
+    <button class="secondary iconButton" id="leaveSettings" type="button" aria-label="メイン画面に戻る">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="m15 18-6-6 6-6"/>
+      </svg>
+    </button>
+    <h1 id="settingsTitle">設定</h1>
+  </div>
+  <section class="card settingsCard" aria-labelledby="driveSettingsTitle">
+    <h2 id="driveSettingsTitle">Google Driveの設定</h2>
+    <label class="settingsField">
+      <span>Web用OAuthクライアントID</span>
+      <input id="remoteClient" type="text" autocomplete="off" autocapitalize="none" spellcheck="false">
+    </label>
+    <label class="settingsField">
+      <span>専用フォルダID</span>
+      <input id="remoteFolder" type="text" autocomplete="off" autocapitalize="none" spellcheck="false">
+    </label>
+    <button class="secondary" id="remoteConnect" type="button">Google Driveに接続</button>
+    <button class="secondary" id="remoteCreate" type="button">専用フォルダを作成</button>
+    <p id="settingsDriveState" role="status"></p>
+  </section>
+  <section class="card settingsCard" aria-labelledby="sheetSettingsTitle">
+    <h2 id="sheetSettingsTitle">スプレッドシートの設定</h2>
+    <button class="secondary" id="gasKeyReset" type="button">送信キーを変更</button>
+  </section>
+</main>
+
+<div id="toast" role="status"></div>
 <div id="reviewTop" aria-live="polite"><span id="reviewRemaining">残り 0</span><button id="exitReview">終了</button></div>
 
 <script>
@@ -361,6 +402,21 @@ let sending=false;
 
 
 const $=id=>document.getElementById(id);
+
+let mainScroll=0;
+$('openSettings').onclick=()=>{
+  mainScroll=window.scrollY;
+  $('mainView').hidden=true;
+  $('settingsView').hidden=false;
+  $('leaveSettings').focus({preventScroll:true});
+  window.scrollTo(0,0);
+};
+$('leaveSettings').onclick=()=>{
+  $('settingsView').hidden=true;
+  $('mainView').hidden=false;
+  $('openSettings').focus({preventScroll:true});
+  window.scrollTo(0,mainScroll);
+};
 
 function readSaved(key,fallback){
   try{
@@ -1176,6 +1232,6 @@ window.courtCutReview = Object.freeze({
 render();
 })();
 </script>
-<script src="remote.js?v=3"></script>
+<script src="remote.js?v=4"></script>
 </body>
 </html>
