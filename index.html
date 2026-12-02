@@ -221,6 +221,9 @@ body.reviewMode .singleCrop{
 }
 #closeOriginal{align-self:stretch;margin:10px 0 0;min-height:52px;flex:0 0 auto}
 .originalScroll{touch-action:pan-x pan-y pinch-zoom}
+body.reviewMode #remotePanel{display:none}
+#remotePanel{margin-top:12px}
+#remotePanel input[type=text],#remotePanel select{max-width:100%;box-sizing:border-box}
 </style>
 </head>
 <body>
@@ -251,6 +254,28 @@ body.reviewMode .singleCrop{
       スプレッドシートに送信
     </button>
   </div>
+
+  <details id="remotePanel">
+    <summary>PCで自動切り抜き</summary>
+    <label>文字起こしJSON <input id="remoteTexts" type="file" accept=".json,application/json" multiple></label>
+    <div class="toolbar">
+      <button class="secondary" id="remoteSend">PCに処理を依頼する</button>
+      <button class="secondary" id="remoteCancel">処理依頼をキャンセル</button>
+      <button class="secondary" id="remoteRetry">再試行</button>
+    </div>
+    <p id="remotePC" role="status">PCオフライン</p>
+    <select id="remoteJobs" aria-label="処理依頼の履歴"></select>
+    <p id="remoteState" role="status">Google Driveに接続してください。</p>
+    <button class="secondary" id="remoteRestore">端末内の結果を開く</button>
+    <button class="secondary" id="remoteRestoreManual">切り替え前の手動作業を開く</button>
+    <details>
+      <summary>Google Driveの設定</summary>
+      <label>Web用OAuthクライアントID <input id="remoteClient" type="text" autocomplete="off"></label>
+      <label>専用フォルダID <input id="remoteFolder" type="text" autocomplete="off"></label>
+      <button class="secondary" id="remoteConnect">Google Driveに接続</button>
+      <button class="secondary" id="remoteCreate">専用フォルダを作成</button>
+    </details>
+  </details>
 
   <button class="secondary" id="gasKeyReset" style="margin-top:10px">送信キーを変更</button>
   <div id="sheetStatus">
@@ -755,12 +780,16 @@ function render(){
 
 /* 写真の読み込み */
 $('photos').onchange=e=>{
-  const files=[...e.target.files];
+  loadPhotoFiles([...e.target.files]);
+  e.target.value='';
+};
 
+function loadPhotoFiles(files){
   photos.forEach(p=>URL.revokeObjectURL(p.url));
 
   photos=files.map(f=>({
     name:f.name,
+    file:f,
     url:URL.createObjectURL(f)
   }));
 
@@ -770,14 +799,16 @@ $('photos').onchange=e=>{
   resumeFromSaved();
   const remaining=stats().total-stats().done;
   toast(`${files.length}枚の写真を読み込みました。未確認：${remaining}項目`);
-  e.target.value='';
-};
+}
 
 /* JSONの読み込み */
 $('json').onchange=async e=>{
   const file=e.target.files[0];
-  if(!file)return;
+  if(file) await loadReviewJSON(file);
+  e.target.value='';
+};
 
+async function loadReviewJSON(file){
   try{
     const raw=await file.text();
     const payload=JSON.parse(raw);
@@ -874,12 +905,12 @@ $('json').onchange=async e=>{
 
     toast(added?`${added}事件を読み込みました。保存済みの判定は維持しています`:
       '同じJSONのため保存済みの確認結果を維持しました');
+    return true;
   }catch(err){
     alert('JSON読み込みエラー：'+err.message);
+    return false;
   }
-
-  e.target.value='';
-};
+}
 
 $('closeOriginal').onclick=()=>{
   $('originalModal').classList.add('hidden');
@@ -913,6 +944,7 @@ $('clear').onclick=()=>{
     localStorage.removeItem(CROPS_KEY);
     localStorage.removeItem(MOVE_KEY);
     localStorage.removeItem(SOURCE_KEY);
+    document.dispatchEvent(new Event('courtcut-review-cleared'));
 
     page=0;
     cursor=0;
@@ -1127,5 +1159,6 @@ $('sendSheet').onclick=async()=>{
 render();
 })();
 </script>
+<script src="remote.js"></script>
 </body>
 </html>
