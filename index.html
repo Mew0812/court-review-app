@@ -237,8 +237,9 @@ body.reviewMode #remotePanel{display:none}
 .driveConnection{margin-bottom:8px}
 #remotePC{margin:0;flex:1 1 10rem;min-width:0;overflow-wrap:anywhere}
 .screenBar{display:flex;gap:12px;align-items:center;margin-bottom:12px}
-.mainScreenBar{justify-content:flex-end}
-body.reviewMode .mainScreenBar{display:none}
+.mainFooter{justify-content:space-between;margin-top:12px}
+#remoteState{white-space:pre-line;overflow-wrap:anywhere}
+#retryFailed{margin-bottom:8px}
 .iconButton{display:inline-grid;place-items:center;width:44px;height:44px;padding:0;flex:none}
 .iconButton svg{width:22px;height:22px}
 #settingsView h1{margin:0}
@@ -259,14 +260,6 @@ body.reviewMode .mainScreenBar{display:none}
 </header>
 
 <main id="mainView">
-<div class="screenBar mainScreenBar">
-  <button class="secondary iconButton" id="openSettings" type="button" aria-label="設定" aria-controls="settingsView">
-    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M10 3h4l.5 2.3 1.5.9 2.2-.7 2 3.4-1.7 1.6v1.8l1.7 1.6-2 3.4-2.2-.7-1.5.9-.5 2.3h-4l-.5-2.3-1.5-.9-2.2.7-2-3.4 1.7-1.6v-1.8L3.8 8.9l2-3.4 2.2.7 1.5-.9L10 3z" transform="translate(0 1)"/>
-      <circle cx="12" cy="12" r="3"/>
-    </svg>
-  </button>
-</div>
 <section class="card">
   <div class="mainActionGrid" aria-label="主な操作">
     <label class="btn secondary" for="photos">写真を追加</label>
@@ -287,6 +280,7 @@ body.reviewMode .mainScreenBar{display:none}
     </div>
     <select id="remoteJobs" aria-label="処理依頼の履歴"></select>
     <p id="remoteState" role="status">Google Driveに接続してください。</p>
+    <button class="secondary" id="retryFailed" type="button" hidden>失敗した写真を再処理</button>
   </section>
 
   <div class="toolbar" style="margin-top:12px">
@@ -296,8 +290,14 @@ body.reviewMode .mainScreenBar{display:none}
     <span id="breakdown" class="muted"></span>
   </div>
   <div class="progress"><div id="progress"></div></div>
-  <div class="toolbar" style="margin-top:12px">
+  <div class="toolbar mainFooter">
     <button class="secondary" id="clear">この端末の入力を消去</button>
+    <button class="secondary iconButton" id="openSettings" type="button" aria-label="設定" aria-controls="settingsView">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M10 3h4l.5 2.3 1.5.9 2.2-.7 2 3.4-1.7 1.6v1.8l1.7 1.6-2 3.4-2.2-.7-1.5.9-.5 2.3h-4l-.5-2.3-1.5-.9-2.2.7-2-3.4 1.7-1.6v-1.8L3.8 8.9l2-3.4 2.2.7 1.5-.9L10 3z" transform="translate(0 1)"/>
+        <circle cx="12" cy="12" r="3"/>
+      </svg>
+    </button>
   </div>
 </section>
 
@@ -317,7 +317,7 @@ body.reviewMode .mainScreenBar{display:none}
 
 <section class="card" id="empty">
   <h2>まず写真を追加してください</h2>
-  <p>「写真を追加」で原本を選んでください。照合用JSONを手動で読み込む場合は、右上の設定から利用できます。</p>
+  <p>「写真を追加」で原本を選んでください。照合用JSONを手動で読み込む場合は、「この端末の入力を消去」の右にある設定から利用できます。</p>
 </section>
 
 <div id="originalModal" class="hidden"
@@ -382,6 +382,7 @@ const KEY='court-review-private-v1';
 const CROPS_KEY='court-review-crops-v1';
 const MOVE_KEY='court-review-move-v1';
 const SOURCE_KEY='court-review-source-v1';
+const PENDING_REMOTE_KEY='court-review-pending-remote-v1';
 
 const cols=['C','D','E','F','G'];
 const names=[
@@ -429,6 +430,11 @@ data=readSaved(KEY,[]);
 crops=readSaved(CROPS_KEY,[]);
 moved=readSaved(MOVE_KEY,{});
 sources=readSaved(SOURCE_KEY,{});
+let pendingRemote=readSaved(PENDING_REMOTE_KEY,[]);
+function setPendingRemote(positions){
+  localStorage.setItem(PENDING_REMOTE_KEY,JSON.stringify(positions));
+  pendingRemote=positions;
+}
 
 function toast(s){
   const el=$('toast');
@@ -1000,6 +1006,8 @@ $('clear').onclick=()=>{
     localStorage.removeItem(CROPS_KEY);
     localStorage.removeItem(MOVE_KEY);
     localStorage.removeItem(SOURCE_KEY);
+    localStorage.removeItem(PENDING_REMOTE_KEY);
+    pendingRemote=[];
     document.dispatchEvent(new Event('courtcut-review-cleared'));
 
     page=0;
@@ -1156,6 +1164,9 @@ $('sendSheet').onclick=async()=>{
   }
 
   if(!confirm(
+    (pendingRemote.length
+      ? `未処理の写真が${pendingRemote.length}枚あります（${pendingRemote.map(number=>`${number}枚目`).join('、')}）。この写真は今回の送信に含まれません。\n\n`
+      : '')+
     'スプレッドシートの一番左のシートを確認し、\n'+
     'C～G列が同じ事件は重複登録せず、未登録分だけ追記します。\n'+
     '再チェックおよび指定2社の自動スキップのセルは赤色になります。\n'+
@@ -1221,9 +1232,11 @@ window.courtCutReview = Object.freeze({
     return Boolean(String(row[cols[index]] ?? '').trim()) &&
       !skipType(newCase(cols.map(col => row[col] ?? '')), index);
   },
-  snapshot: () => ({data, crops, sources, moved}),
+  setPendingRemote,
+  snapshot: () => ({data, crops, sources, moved, pendingRemote}),
   restore(snapshot = {data:[], crops:[], sources:{}, moved:{}}) {
     ({data, crops, sources, moved} = snapshot);
+    setPendingRemote(snapshot.pendingRemote || []);
   },
   saveState() { save(); saveCrops(); saveMoves(); saveSources(); }
 });
@@ -1231,6 +1244,6 @@ window.courtCutReview = Object.freeze({
 render();
 })();
 </script>
-<script src="remote.js?v=4"></script>
+<script src="remote.js?v=5"></script>
 </body>
 </html>
