@@ -225,8 +225,6 @@ body.reviewMode #remotePanel{display:none}
 body.combinedInput:not(.reviewMode) #workspace,
 body.combinedInput:not(.reviewMode) #nav{display:none!important}
 #remotePanel{margin-top:12px}
-#remotePanel h2{font-size:17px;margin:0 0 8px}
-#remotePanel select{max-width:100%;box-sizing:border-box}
 .inputOrder{margin:.8rem 0;overflow-wrap:anywhere}
 .inputOrder h2{font-size:16px;margin:0}
 .inputOrder p{margin:.3rem 0}
@@ -260,11 +258,14 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
   display:grid;place-items:center;width:100%;min-width:0;min-height:48px;
   padding:8px;text-align:center;white-space:normal;overflow-wrap:anywhere;line-height:1.35;
 }
-.driveConnection{margin-bottom:8px}
-#remotePC{margin:0;flex:1 1 10rem;min-width:0;overflow-wrap:anywhere}
+.driveConnection{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:center}
+.pcConnection{margin:0;min-width:0;text-align:right;overflow-wrap:anywhere}
+#remoteLastConnection{display:block}
+#remoteLastConnection:empty{display:none}
 .screenBar{display:flex;gap:12px;align-items:center;margin-bottom:12px}
 .mainFooter{justify-content:space-between;margin-top:12px}
 #remoteState{white-space:pre-line;overflow-wrap:anywhere}
+#remoteState:empty{display:none}
 #retryFailed{margin-bottom:8px}
 .iconButton{display:inline-grid;place-items:center;width:44px;height:44px;padding:0;flex:none}
 .iconButton svg{width:22px;height:22px}
@@ -323,14 +324,16 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
   </section>
   <button class="secondary hidden" id="download">結果をCSV保存</button>
 
-  <section id="remotePanel" aria-labelledby="remoteTitle">
-    <h2 id="remoteTitle">PCで自動切り抜き</h2>
-    <div class="toolbar driveConnection">
-      <p id="remotePC" role="status">PCオフライン</p>
+  <section id="remotePanel" aria-label="PCの遠隔処理">
+    <div class="driveConnection">
       <button class="secondary" id="remoteConnect" type="button">Google Driveに接続</button>
+      <p class="pcConnection" role="status">
+        <span id="remotePC">PCオフライン</span>
+        <small class="muted" id="remoteLastConnection"></small>
+      </p>
     </div>
-    <select id="remoteJobs" aria-label="処理依頼の履歴"></select>
-    <p id="remoteState" role="status">Google Driveに接続してください。</p>
+    <p id="remoteDriveMessage" role="status" hidden></p>
+    <p id="remoteState" role="status"></p>
     <button class="secondary" id="retryFailed" type="button" hidden>失敗した写真を再処理</button>
   </section>
 
@@ -1301,6 +1304,6 @@ window.courtCutReview = Object.freeze({
 render();
 })();
 </script>
-<script src="remote.js?v=7"></script>
+<script src="remote.js?v=8"></script>
 </body>
 </html>
