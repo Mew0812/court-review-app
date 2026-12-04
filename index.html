@@ -279,6 +279,11 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
   padding:10px;font:inherit;color:inherit;background:#fff;
 }
 #settingsDriveState{margin:0;overflow-wrap:anywhere}
+#trafficJob{width:100%;min-width:0}
+#trafficDetails{width:100%;margin:0}
+#trafficDetails dt{font-weight:700}
+#trafficDetails dd{margin:0 0 8px;overflow-wrap:anywhere}
+#trafficTotals,#trafficUncertain{margin:0;overflow-wrap:anywhere}
 </style>
 </head>
 <body>
@@ -410,6 +415,15 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
     <button class="secondary" id="gasKeyReset" type="button">送信キーを変更</button>
     <button class="secondary" id="sendSheet" type="button">スプレッドシートに送信</button>
     <div id="sheetStatus">送信先：開廷表 ／ 一番左のシート</div>
+  </section>
+  <section class="card settingsCard" aria-labelledby="trafficTitle">
+    <h2 id="trafficTitle">通信量</h2>
+    <label class="settingsField"><span>処理依頼</span><select id="trafficJob"></select></label>
+    <p id="trafficTotals" role="status">記録はまだありません。</p>
+    <dl id="trafficDetails"></dl>
+    <p id="trafficUncertain"></p>
+    <p id="trafficError" hidden>通信量の記録を保存・表示できませんでした。</p>
+    <small>アプリが読み取れたHTTP本文の容量です。Googleのログイン画面、通信ヘッダー、暗号化、圧縮、通信切断時の実際の転送量は含みません。記録はこの端末に保存します。</small>
   </section>
 </main>
 
@@ -1148,12 +1162,27 @@ $('gasKeyReset').onclick=()=>{
   localStorage.removeItem(GAS_KEY);
   toast('次回送信時に秘密キーを入力してください');
 };
-async function gasSend(secret, groups){
-  const response=await fetch(GAS_URL,{method:'POST',credentials:'omit',
-    headers:{'Content-Type':'text/plain;charset=UTF-8'},
-    body:JSON.stringify({action:'append',secret,groups})});
-  if(!response.ok)throw Error('通信エラー '+response.status);
-  const result=await response.json();
+async function gasSend(secret, groups, sourceIds){
+  const body=JSON.stringify({action:'append',secret,groups});
+  const up=new TextEncoder().encode(body).byteLength;
+  const report=(ok,down)=>document.dispatchEvent(new CustomEvent('courtcut-sheet-traffic',{
+    detail:{sources:sourceIds,up,down,ok}
+  }));
+  let response, received;
+  try {
+    response=await fetch(GAS_URL,{method:'POST',credentials:'omit',
+      headers:{'Content-Type':'text/plain;charset=UTF-8'},body});
+    if(!response.ok){
+      response.clone().arrayBuffer().then(buffer=>report(false,buffer.byteLength),()=>report(false,null));
+      throw Error('通信エラー '+response.status);
+    }
+    received=await response.arrayBuffer();
+  } catch(error){
+    if(!response || response.ok) report(Boolean(response?.ok),null);
+    throw error;
+  }
+  report(true,received.byteLength);
+  const result=JSON.parse(new TextDecoder().decode(received));
   if(result.success!==true)throw Error(result.message||'GASエラー');
   if(typeof result.sheetName!=='string'||!Number.isInteger(result.added)||!Number.isInteger(result.skipped)||!Number.isInteger(result.addedPhotos))throw Error('送信結果を確認できません');
   return result;
@@ -1237,7 +1266,7 @@ $('sendSheet').onclick=async()=>{
   setSheetStatus('GASに送信しています…');
   try{
     const groups=validation.active.map(({p})=>p.cases.map(c=>({values:c.values,status:c.status})));
-    const result=await gasSend(secret,groups);
+    const result=await gasSend(secret,groups,validation.active.map(({i})=>sources[i]));
     localStorage.setItem(GAS_KEY,secret);
     const {added,skipped,addedPhotos}=result;
     const sheet={title:result.sheetName};
@@ -1320,6 +1349,7 @@ window.courtCutReview = Object.freeze({
 render();
 })();
 </script>
-<script src="remote.js?v=9"></script>
+<script src="traffic.js?v=1"></script>
+<script src="remote.js?v=10"></script>
 </body>
 </html>
