@@ -222,12 +222,21 @@ body.reviewMode .singleCrop{
 #closeOriginal{align-self:stretch;margin:10px 0 0;min-height:52px;flex:0 0 auto}
 .originalScroll{touch-action:pan-x pan-y pinch-zoom}
 body.reviewMode #remotePanel{display:none}
+body.combinedInput:not(.reviewMode) #workspace,
+body.combinedInput:not(.reviewMode) #nav{display:none!important}
 #remotePanel{margin-top:12px}
 #remotePanel h2{font-size:17px;margin:0 0 8px}
 #remotePanel select{max-width:100%;box-sizing:border-box}
 .inputOrder{margin:.8rem 0;overflow-wrap:anywhere}
 .inputOrder h2{font-size:16px;margin:0}
 .inputOrder p{margin:.3rem 0}
+.orderSection{margin:.45rem 0}
+.orderHeading{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.orderHeading button{flex:1;min-width:0;text-align:left;margin:0}
+.orderHeading button::before{content:'▸';display:inline-block;margin-right:.4rem}
+.orderHeading button[aria-expanded=true]::before{content:'▾'}
+.orderHeading select{font:inherit;color:inherit;padding:6px;max-width:46%;border:1px solid #b9c8dc;border-radius:8px}
+.orderItem:disabled{touch-action:auto;cursor:default}
 .orderList{margin:.35rem 0;padding:0 12px 0 0;list-style:none;max-height:18rem;overflow:auto}
 .orderRow{margin:2px 0;border-block:2px solid transparent}
 .orderItem.secondary{
@@ -280,23 +289,32 @@ body.reviewMode #remotePanel{display:none}
 <section class="card">
   <div class="mainActionGrid" aria-label="主な操作">
     <label class="btn secondary" for="photos">写真を追加</label>
-    <button class="secondary" id="remoteChooseTexts" type="button">文字起こしJSONを選択</button>
+    <button class="secondary" id="remoteChooseTexts" type="button">JSONを読み込む</button>
     <button class="secondary" id="remoteSend" type="button" disabled>PCに処理を依頼</button>
     <button class="secondary" id="startReview" type="button">確認を開始</button>
   </div>
   <input id="photos" type="file" accept="image/*" multiple class="hidden">
   <input id="remoteTexts" type="file" accept=".json,application/json" multiple class="hidden">
   <section class="inputOrder" aria-label="PCへ送る順番">
-    <div class="toolbar">
-      <h2 id="remoteTextsTitle">文字起こしJSONの順番</h2>
-      <button class="secondary" id="remoteSortTexts" type="button" disabled>名前順</button>
+    <div class="orderSection">
+      <div class="orderHeading">
+        <button class="secondary" id="remoteTextsTitle" type="button" aria-expanded="false" aria-controls="remoteTextOrder">JSON（0件）</button>
+        <select id="remoteSortTexts" aria-label="JSONの並び替え">
+          <option value="manual">手動</option><option value="asc">名前（昇順）</option><option value="desc">名前（降順）</option>
+        </select>
+      </div>
+      <ol class="orderList" id="remoteTextOrder" aria-labelledby="remoteTextsTitle" hidden></ol>
     </div>
-    <p id="remoteTextsNames" class="muted" aria-live="polite">文字起こしJSONは未選択です。</p>
-    <ol class="orderList" id="remoteTextOrder" aria-labelledby="remoteTextsTitle"></ol>
-    <h2 id="remotePhotoTitle">写真の順番</h2>
-    <p id="remotePhotosCount" class="muted">原本写真は未選択です。</p>
-    <ol class="orderList" id="remotePhotoOrder" aria-labelledby="remotePhotoTitle"></ol>
-    <p id="remoteOrderHint" class="muted" hidden>ファイル名を長押しして上下に移動。キーボードでは上下の矢印キーで並び替えられます。</p>
+    <p id="remoteTextsNames" class="muted" role="status"></p>
+    <div class="orderSection">
+      <div class="orderHeading">
+        <button class="secondary" id="remotePhotoTitle" type="button" aria-expanded="false" aria-controls="remotePhotoOrder">写真（0枚）</button>
+        <select id="remoteSortPhotos" aria-label="写真の並び替え">
+          <option value="manual">手動</option><option value="asc">名前（昇順）</option><option value="desc">名前（降順）</option>
+        </select>
+      </div>
+      <ol class="orderList" id="remotePhotoOrder" aria-labelledby="remotePhotoTitle" hidden></ol>
+    </div>
     <p id="remotePairStatus" role="status"></p>
     <details id="remotePairing" open hidden>
       <summary>写真とJSONの対応を確認</summary>
@@ -350,7 +368,7 @@ body.reviewMode #remotePanel{display:none}
 
 <section class="card" id="empty">
   <h2>まず写真を追加してください</h2>
-  <p>「写真を追加」で原本を選んでください。照合用JSONを手動で読み込む場合は、「この端末の入力を消去」の右にある設定から利用できます。</p>
+  <p>「写真を追加」で原本を選び、「JSONを読み込む」で対応するJSONを選んでください。</p>
 </section>
 
 <div id="originalModal" class="hidden"
@@ -389,11 +407,6 @@ body.reviewMode #remotePanel{display:none}
     <button class="secondary" id="gasKeyReset" type="button">送信キーを変更</button>
     <button class="secondary" id="sendSheet" type="button">スプレッドシートに送信</button>
     <div id="sheetStatus">送信先：開廷表 ／ 一番左のシート</div>
-  </section>
-  <section class="card settingsCard" aria-labelledby="manualImportTitle">
-    <h2 id="manualImportTitle">手動読み込み</h2>
-    <label class="btn secondary" for="json">照合用JSONを読み込む</label>
-    <input id="json" type="file" accept=".json,application/json" class="hidden">
   </section>
 </main>
 
@@ -896,14 +909,7 @@ function loadPhotoFiles(files){
   toast(`${files.length}枚の写真を読み込みました。未確認：${remaining}項目`);
 }
 
-/* JSONの読み込み */
-$('json').onchange=async e=>{
-  const file=e.target.files[0];
-  if(file) await loadReviewJSON(file);
-  e.target.value='';
-};
-
-async function loadReviewJSON(file){
+async function loadReviewJSON(file, photoIndices){
   try{
     const raw=await file.text();
     const payload=JSON.parse(raw);
@@ -915,12 +921,12 @@ async function loadReviewJSON(file){
 
     let added=0;
 
-    for(const item of payload.photos){
-      let index=photos.findIndex(
+    for(const [position,item] of payload.photos.entries()){
+      let index=photoIndices?.[position] ?? photos.findIndex(
         p=>p.name===item.filename
       );
 
-      if(index<0){
+      if(index<0 && !photoIndices){
         index=Number(item.photoNumber)-1;
       }
 
@@ -936,12 +942,7 @@ async function loadReviewJSON(file){
       }
 
       /* 同じJSONを再読み込みしても確認済み判定を初期化しない。 */
-      const canonical=JSON.stringify({
-        filename:item.filename||'',
-        photoNumber:item.photoNumber,
-        cases:item.cases
-      });
-      const sourceId=await sha256(canonical);
+      const sourceId=await reviewSourceId(item);
 
       if(data[index].cases.length){
         if(sources[index]===sourceId){
@@ -1256,11 +1257,33 @@ $('sendSheet').onclick=async()=>{
   }
 };
 
+function reviewSourceId(item) {
+  return sha256(JSON.stringify({filename:item.filename||'', photoNumber:item.photoNumber,cases:item.cases}));
+}
+
 window.courtCutReview = Object.freeze({
   photoFiles: () => photos.map(photo => photo.file),
   photoPreviews: () => new Map(photos.map(photo => [photo.file, photo.url])),
   loadPhotoFiles,
   loadReviewJSON,
+  async retainMatchingState(snapshot, entries) {
+    const empty = () => ({cases:[]});
+    const data=[], crops=[], moved={}, sources={};
+    const indices = new Map(Object.entries(snapshot.sources).map(([index,id]) => [id, Number(index)]));
+    for (const [index,item] of entries.entries()) {
+      if (!item) continue;
+      const id = await reviewSourceId(item);
+      const previous = indices.get(id);
+      if (previous === undefined || !snapshot.data[previous]?.cases.length) continue;
+      data[index] = snapshot.data[previous];
+      crops[index] = snapshot.crops[previous] || empty();
+      sources[index] = id;
+      for (const [key,box] of Object.entries(snapshot.moved)) {
+        if (key.startsWith(previous+':')) moved[index+key.slice(String(previous).length)] = box;
+      }
+    }
+    return {data:Array.from(data,item=>item || empty()),crops,sources,moved};
+  },
   columns: Object.freeze([...cols]),
   requiredCrop(row, index) {
     return Boolean(String(row[cols[index]] ?? '').trim()) &&
@@ -1278,6 +1301,6 @@ window.courtCutReview = Object.freeze({
 render();
 })();
 </script>
-<script src="remote.js?v=6"></script>
+<script src="remote.js?v=7"></script>
 </body>
 </html>
