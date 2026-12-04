@@ -8,17 +8,19 @@
   const scope = 'https://www.googleapis.com/auth/drive.file';
   const idPattern = /^[\w-]{10,160}$/;
   const phases = {
-    uploading:'送信中', queued:'PCの処理待ち',
+    uploading:'写真を送信中', queued:'PCで処理待ち',
     matching:'PCで処理中 ／ 写真とJSONを対応付け中',
     detecting:'PCで処理中 ／ 切り抜き範囲を検出中',
-    combining:'PCで処理中 ／ 結合JSONを作成中',
+    dictionary:'辞書を取得中', transcribing:'文字起こし中',
+    combining:'切り抜き・結合処理中',
     complete:'処理完了', error:'エラー', cancelled:'キャンセル済み'
   };
-  const activePhases = ['queued', 'matching', 'detecting', 'combining'];
+  const activePhases = ['queued', 'matching', 'detecting', 'dictionary', 'transcribing', 'combining'];
   let token, expires = 0, busy = false, polling = false, receiving = false, db, root = '';
   let jobs = [];
   let currentRequest = null;
   let gis;
+  let confirmations = Promise.resolve();
 
   function database() {
     return new Promise((resolve, reject) => {
@@ -304,7 +306,7 @@
       jobs.some(job => job.root === root && activePhases.includes(job.phase));
   }
   function updateSendButton() {
-    el('remoteSend').disabled = busy || receiving || selecting || inputType === 'combined' ||
+    el('remoteSend').disabled = busy || receiving || selecting || inputType === 'combined' || !photoOrder.length ||
       pendingInputs(inputKey(photoOrder, textOrder));
     el('remoteChooseTexts').disabled = busy || receiving || selecting;
     el('photos').disabled = busy || receiving;
@@ -496,11 +498,7 @@
     const originals = photoOrder;
     const texts = textOrder;
     if (inputType === 'combined') throw new RemoteError('結合JSONは「確認を開始」から開けます。');
-    if (!originals.length && !texts.length) {
-      throw new RemoteError('「写真を追加」で原本写真を選び、遠隔処理欄で文字起こしJSONを選んでください。');
-    }
     if (!originals.length) throw new RemoteError('原本写真が未選択です。「写真を追加」で選んでください。');
-    if (!texts.length) throw new RemoteError('文字起こしJSONが未選択です。遠隔処理欄で選んでください。');
     if (originals.some(file => !/\.(?:jpe?g|png|hei[cf])$/i.test(file.name))) {
       throw new RemoteError('原本写真はJPEG、PNG、HEIC、HEIFのいずれかを選んでください。');
     }
@@ -509,6 +507,10 @@
     }
     if ([originals, texts].some(files => new Set(files.map(file => file.name.toLowerCase())).size !== files.length)) {
       throw new RemoteError('同名の写真またはJSONが含まれています。名前を区別してから選び直してください。');
+    }
+    if (!texts.length) {
+      await queueFiles(originals, [], inputKey(originals, []), {mode:'ocr'});
+      return;
     }
     const result = await pairing(originals,texts);
     if (originals !== photoOrder || texts !== textOrder) {
@@ -531,7 +533,7 @@
         files.some(file => !file.size || file.size > 50_000_000) ||
         files.reduce((sum, file) => sum + file.size, 0) > 512_000_000) throw new RemoteError('ファイル数または容量が上限を超えています。');
     if (pendingInputs(key)) throw new RemoteError('同じ写真とJSONの依頼はすでに処理中です。');
-    show('送信中 ／ Google Driveを確認しています。');
+    show((texts.length ? '送信中' : '写真を送信中') + ' ／ Google Driveを確認しています。');
     await checkRoot(root);
     let job = jobs.find(item => item.root === root && item.inputKey === key && item.phase === 'uploading');
     if (!job) {
@@ -565,13 +567,18 @@
     const positions = failures.map(failure => failure.photoNumber);
     const files = positions.map(number => saved.assets[number-1]?.file);
     if (files.some(file => !file)) throw new RemoteError('端末から失敗した写真を読み出せません。');
+    if (original.mode === 'ocr') {
+      await queueFiles(files, [], 'retry:' + original.name + ':' + positions.join(','),
+        {reviewRoot:original.name, positions,mode:'ocr'});
+      return;
+    }
     const transcript = new File([JSON.stringify({version:1, photos:failures.map(failure => failure.transcript)})],
       'retry.json', {type:'application/json'});
     await queueFiles(files, [transcript], 'retry:' + original.name + ':' + positions.join(','),
       {reviewRoot:original.name, positions});
   }
   async function uploadFiles(job) {
-    show('送信中 ／ 転送ファイルを準備しています。');
+    show((job.mode === 'ocr' ? '写真を送信中' : '送信中') + ' ／ 転送ファイルを準備しています。');
     await checkRoot(job.root);
     if (!job.ids) {
       const response = await json(api, '/files/generateIds', {count:job.assets.length+4, space:'drive'});
@@ -590,7 +597,7 @@
     await create({id:control, name:'control.json', mimeType:'application/json', parents:[folder]},
       object({attempt:job.attempt}));
     await create({id:ready, name:'request.json', mimeType:'application/json', parents:[folder]},
-      object({version:1, job:job.name, control, result, files:manifest, positions:job.positions}));
+      object({version:1, job:job.name, control, result, files:manifest, positions:job.positions, mode:job.mode}));
     job.phase = 'queued';
     job.assets = job.assets.filter(asset => asset.key.startsWith('photo'));
     await persist();
@@ -717,6 +724,56 @@
       renderInputOrder();
     }
   }
+
+  async function rememberConfirmation(detail) {
+    if (!db) return;
+    const name = await read('lastReview');
+    const job = jobs.find(item => item.name === name && item.mode === 'ocr');
+    const saved = job && await read('result:' + name);
+    if (!saved) return;
+    const photo = JSON.parse(saved.raw).photos.find(item => item.photoNumber === detail.photo+1);
+    if (!photo?.trainingToken || !/^[a-f0-9]{64}$/.test(photo.trainingToken) ||
+        await review.sourceId(photo) !== detail.source) return;
+    const base = photo.cases[detail.row]?.crops?.[detail.field];
+    const records = await read('trainingPending') || {};
+    const known = await read('trainingKnown') || {};
+    const key = [photo.trainingToken,detail.row,detail.field].join(':');
+    if (!detail.confirmed || !base || JSON.stringify(base) !== JSON.stringify(detail.crop) || !detail.text.trim()) {
+      if (known[key] && base) {
+        records[key] = {root:job.root,token:photo.trainingToken,
+          item:{row:detail.row,field:detail.field,action:'revoke',crop:base,observedAt:detail.observedAt}};
+        await write('trainingPending',records);
+      }
+      return;
+    }
+    records[key] = {root:job.root, token:photo.trainingToken,
+      item:{row:detail.row,field:detail.field,text:detail.text,confirmed:true,crop:base,observedAt:detail.observedAt}};
+    await write('trainingPending',records);
+    known[key]=true;
+    await write('trainingKnown',known);
+  }
+
+  async function sendConfirmations(children) {
+    await confirmations;
+    const pending = await read('trainingPending') || {};
+    const active = Object.entries(pending).filter(([,record]) => record.root === root);
+    if (!active.length) return;
+    await checkRoot(root);
+    const token = active[0][1].token;
+    const selected = active.filter(([,record]) => record.token === token).slice(0,100);
+    const blob = object({version:1,token,fields:selected.map(([,record]) => record.item)});
+    const name = 'review-' + await hex(await blob.arrayBuffer()) + '.json';
+    if (!children.some(f => f.name === name && f.ownedByMe && !f.shared)) {
+      await create({name,parents:[root],mimeType:'application/json'},blob);
+    }
+    // The drive transfer is durable now. The PC deletes it only after its own durable receipt.
+    confirmations = confirmations.catch(() => {}).then(async () => {
+      const latest = await read('trainingPending') || {};
+      for (const [key,value] of selected) if (JSON.stringify(latest[key]) === JSON.stringify(value)) delete latest[key];
+      await write('trainingPending',latest);
+    });
+    await confirmations;
+  }
   async function openCombined(startReview) {
     const originals = photoOrder, texts = textOrder;
     if (!originals.length) throw new RemoteError('「写真を追加」で結合JSONに対応する原本写真を選んでください。');
@@ -804,6 +861,9 @@
         if (busy || document.body.classList.contains('reviewMode')) break;
         if (item?.root === root && item.phase !== 'uploading') await pollJob(item,children);
       }
+      if (connection.training === true && Date.now()/1000 - stamp < offlineAfter) {
+        await sendConfirmations(children);
+      }
     } finally {
       polling = false;
       updateSendButton();
@@ -839,7 +899,7 @@
         if (status.error) await logJobError(job,'pc',status.error);
         showFailure(job);
       } else showJob(job,(phases[status.phase] || phases.queued) +
-        (status.phase === 'detecting' && status.total ? ' ／ ' + status.total + '枚中' + status.done + '枚完了' : ''));
+        (['detecting','transcribing'].includes(status.phase) && status.total ? '（' + status.done + '／' + status.total + '枚）' : ''));
     } catch (error) {
       await logJobError(job,'receive',error.message);
       if (job.received) showOutcome(job);
@@ -903,6 +963,9 @@
   }
   async function start() {
     db = await database();
+    document.addEventListener('courtcut-review-field',({detail}) => {
+      confirmations=confirmations.catch(() => {}).then(() => rememberConfirmation(detail));
+    });
     jobs = await read('jobs') || [];
     const config = await read('config') || {};
     root = config.root || '';

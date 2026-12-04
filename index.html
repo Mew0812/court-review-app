@@ -816,7 +816,7 @@ function render(){
       <div class="singleStatus">
         現在の判定：
         ${c.status[j]===1?'確認済み':
-          c.status[j]===2?'再チェック':'未確認'}
+          c.status[j]===2?'再チェック':c.candidates?.includes(col)?'要確認（OCR候補）':'未確認'}
       </div>
       <div class="singleActions">
         <button class="warn
@@ -848,9 +848,19 @@ function render(){
     document.body.classList.add('originalOpen');
   };
 
+  function reportConfirmation(confirmed){
+    const offset=moved[moveId(item)];
+    const canvas=$('singleCrop');
+    document.dispatchEvent(new CustomEvent('courtcut-review-field',{detail:{
+      photo:pi,row:ci,field:col,source:sources[pi],text:c.values[j],crop:box,observedAt:Date.now(),
+      confirmed:Boolean(confirmed&&canvas&&!canvas.classList.contains('hidden')&&
+        !(offset||[]).some(value=>value!==0)&&!skipType(c,j))
+    }}));
+  }
   $('singleText').addEventListener('input',e=>{
     c.values[j]=e.target.value;
     c.status[j]=0;
+    reportConfirmation(false);
     save();
     stats();
 
@@ -863,6 +873,7 @@ function render(){
 
   function mark(s){
     c.status[j]=s;
+    reportConfirmation(s===1);
     save();
     stats();
 
@@ -971,7 +982,11 @@ async function loadReviewJSON(file, photoIndices){
         const vals=cols.map(
           c=>String(entry[c]??'')
         );
-        data[index].cases.push(newCase(vals));
+        const caseData=newCase(vals);
+        if(Array.isArray(entry.reviewCandidates)){
+          caseData.candidates=entry.reviewCandidates.filter(field=>cols.includes(field));
+        }
+        data[index].cases.push(caseData);
 
         const cr=entry.crops||{};
         crops[index].cases.push(cols.map(c=>{
@@ -1267,6 +1282,7 @@ function reviewSourceId(item) {
 window.courtCutReview = Object.freeze({
   photoFiles: () => photos.map(photo => photo.file),
   photoPreviews: () => new Map(photos.map(photo => [photo.file, photo.url])),
+  sourceId: reviewSourceId,
   loadPhotoFiles,
   loadReviewJSON,
   async retainMatchingState(snapshot, entries) {
@@ -1304,6 +1320,6 @@ window.courtCutReview = Object.freeze({
 render();
 })();
 </script>
-<script src="remote.js?v=8"></script>
+<script src="remote.js?v=9"></script>
 </body>
 </html>
