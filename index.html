@@ -377,6 +377,7 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
     <button class="secondary" id="gasKeyReset" type="button">送信キーを変更</button>
     <button class="secondary" id="sendSheet" type="button">スプレッドシートに送信</button>
     <div id="sheetStatus">送信先：開廷表 ／ 一番左のシート</div>
+    <p id="sheetTrainingStatus" class="muted" role="status" hidden></p>
   </section>
   <section class="card settingsCard" aria-labelledby="trainingTitle">
     <h2 id="trainingTitle">学習データの送信状況</h2>
@@ -1079,7 +1080,19 @@ $('rechecks').onclick=()=>{
   cursor=0;
   render();
 };
-$('clear').onclick=()=>{
+$('clear').onclick=async()=>{
+  if(sending)return;
+  try{
+    if(!window.courtCutCheckTrainingBeforeClear)throw Error();
+    if(await window.courtCutCheckTrainingBeforeClear()){
+      alert('PCへの保存が確認できていない学習データがあります。設定の「学習データの送信状況」で確認し、PCへの保存が完了してから入力を消去してください。');
+      return;
+    }
+  }catch{
+    alert('学習データの保存状況を確認できなかったため、入力を消去できません。アプリを開き直して確認してください。');
+    return;
+  }
+  if(sending)return;
   if(confirm(
     '現在の原本写真、JSON、文字と判定をこの端末から消去しますか？'
   )){
@@ -1292,9 +1305,8 @@ $('sendSheet').onclick=async()=>{
   setSheetStatus('GASに送信しています…');
   try{
     const groups=validation.active.map(({p})=>p.cases.map(c=>({values:[...c.values],status:[...c.status]})));
-    await window.courtCutTrainingCheckpoint?.(window.courtCutReview.trainingReview());
+    await window.courtCutSendSheetTraining?.(window.courtCutReview.trainingReview());
     const result=await gasSend(secret,groups,validation.active.map(({i})=>sources[i]));
-    document.dispatchEvent(new Event('courtcut-sheet-confirmed'));
     localStorage.setItem(GAS_KEY,secret);
     const {added,skipped,addedPhotos}=result;
     const sheet={title:result.sheetName};
@@ -1402,6 +1414,6 @@ render();
 })();
 </script>
 <script src="traffic.js?v=1"></script>
-<script src="remote.js?v=13"></script>
+<script src="remote.js?v=14"></script>
 </body>
 </html>

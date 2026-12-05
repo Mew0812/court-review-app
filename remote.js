@@ -16,7 +16,7 @@
     complete:'処理完了', error:'エラー', cancelled:'キャンセル済み'
   };
   const activePhases = ['queued', 'matching', 'detecting', 'dictionary', 'transcribing', 'combining'];
-  let token, expires = 0, busy = false, polling = false, receiving = false, db, root = '';
+  let token, expires = 0, busy = false, activePoll, receiving = false, db, root = '';
   let jobs = [];
   let currentRequest = null;
   let gis;
@@ -1019,9 +1019,20 @@
     }
     showOutcome(job);
   }
-  async function poll() {
-    if (!token || !root || document.hidden || polling || busy || clearing) return;
-    polling = true;
+  async function poll(followUp=false) {
+    if (!token || !root || document.hidden || busy || clearing) return;
+    if (activePoll) {
+      if (followUp) {
+        await activePoll.catch(()=>{});
+        await poll();
+      }
+      return;
+    }
+    activePoll=pollDrive();
+    try { await activePoll; }
+    finally { activePoll=null; }
+  }
+  async function pollDrive() {
     const job = currentJob();
     try {
       const connectionScope=context('heartbeat');
@@ -1049,7 +1060,6 @@
         if (item?.root === root && !item.discarded && item.phase !== 'uploading') await pollJob(item,children);
       }
     } finally {
-      polling = false;
       updateSendButton();
     }
   }
@@ -1149,7 +1159,7 @@
       try {
         await queueReviewSnapshot();
         if (!token) await connect();
-        await poll();
+        await poll(true);
         await trainingStatus();
       } catch(error) { el('trainingMessage').textContent=error.message; }
     };
@@ -1162,12 +1172,33 @@
       confirmations=confirmations.catch(() => {}).then(() => queueReview([detail],source));
       confirmations.catch(error=>errorText(error,showDrive));
     });
-    window.courtCutTrainingCheckpoint=items=>queueReviewSnapshot(items).catch(error=>{
-      el('trainingMessage').textContent=error.message || '端末に学習データを保存できませんでした。';
-    });
-    document.addEventListener('courtcut-sheet-confirmed',()=>{
-      poll().catch(error=>errorText(error,showDrive));
-    });
+    window.courtCutCheckTrainingBeforeClear=async()=>{
+      if (!workReady) throw new RemoteError('作業データの復元中です。');
+      await queueReviewSnapshot();
+      const [pending,transfers]=await Promise.all([read('trainingPending'),read('trainingTransfers')]);
+      return Object.keys(pending || {}).length>0 ||
+        Object.values(transfers || {}).some(batch=>!batch.savedAt && batch.entries.length);
+    };
+    window.courtCutSendSheetTraining=async items=>{
+      const note=el('sheetTrainingStatus');
+      const showNote=message=>{ note.textContent=message; note.hidden=!message; };
+      const sendError=error=>{
+        showNote('学習データの送信状況は設定画面で確認してください。');
+        el('trainingMessage').textContent=error.message || '学習データを送信できませんでした。';
+      };
+      try {
+        await queueReviewSnapshot(items);
+        const pendingForFolder=async()=>Object.values(await read('trainingPending') || {}).some(record=>record.root===root);
+        if (!await pendingForFolder()) { showNote(''); return; }
+        if (!token) { showNote('学習データは送信待ちです。Google Driveに接続すると再開します。'); return; }
+        showNote('学習データも送信しています。');
+        poll(true).then(async()=>showNote(await pendingForFolder() ?
+          '学習データはPCへの保存確認まで保持します。詳しくは「学習データの送信状況」で確認できます。' :
+          '学習データのPCへの保存を確認しました。')).catch(sendError);
+      } catch(error) {
+        sendError(error);
+      }
+    };
     jobs = await read('jobs') || [];
     const config = await read('config') || {};
     root = config.root || '';
