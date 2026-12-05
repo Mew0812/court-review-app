@@ -742,57 +742,72 @@
     }
   }
 
-  async function rememberConfirmation(detail) {
-    if (!db) return;
-    const name = await read('lastReview');
-    const job = jobs.find(item => item.name === name && item.mode === 'ocr');
-    const saved = job && await read('result:' + name);
+  async function queueReview(details, source=activeSource) {
+    if (!db || !source) return;
+    const job = jobs.find(item => item.name === source && item.mode === 'ocr');
+    const saved = job && await read('result:' + source);
     if (!saved) return;
-    const photo = JSON.parse(saved.raw).photos.find(item => item.photoNumber === detail.photo+1);
-    if (!photo?.trainingToken || !/^[a-f0-9]{64}$/.test(photo.trainingToken) ||
-        await review.sourceId(photo) !== detail.source) return;
-    const base = photo.cases[detail.row]?.crops?.[detail.field];
+    const photos = new Map(JSON.parse(saved.raw).photos.map(photo => [photo.photoNumber, photo]));
     const records = await read('trainingPending') || {};
     const known = await read('trainingKnown') || {};
-    const key = [photo.trainingToken,detail.row,detail.field].join(':');
-    if (!detail.confirmed || !base || JSON.stringify(base) !== JSON.stringify(detail.crop) || !detail.text.trim()) {
-      if (known[key] && base) {
-        records[key] = {root:job.root,token:photo.trainingToken,jobName:job.name,
-          item:{row:detail.row,field:detail.field,action:'revoke',crop:base,observedAt:detail.observedAt}};
-        await write('trainingPending',records);
-      }
-      return;
+    const identities = new Map();
+    let changed=false;
+    for (const detail of details) {
+      const photo=photos.get(detail.photo+1);
+      if (detail.skipped || !photo?.trainingToken || !/^[a-f0-9]{64}$/.test(photo.trainingToken)) continue;
+      if (!identities.has(photo)) identities.set(photo,await review.sourceId(photo));
+      if (identities.get(photo)!==detail.source) continue;
+      const base=photo.cases[detail.row]?.crops?.[detail.field] ?? null;
+      const confirmed=detail.status===1 && !detail.issue && base &&
+        JSON.stringify(base)===JSON.stringify(detail.crop) && detail.text.trim();
+      const key=[photo.trainingToken,detail.row,detail.field].join(':');
+      const issue=detail.issue || (!base?'no_region':null);
+      const signature=JSON.stringify([detail.status,issue,confirmed?detail.text:null]);
+      if (known[key]===signature || (detail.status===0 && !known[key])) continue;
+      const item={row:detail.row,field:detail.field,crop:base,observedAt:detail.observedAt,reviewStatus:detail.status};
+      if (confirmed) Object.assign(item,{confirmed:true,text:detail.text});
+      else Object.assign(item,{action:'revoke',issue});
+      records[key]={root:job.root,token:photo.trainingToken,jobName:job.name,item};
+      known[key]=signature;
+      changed=true;
     }
-    records[key] = {root:job.root, token:photo.trainingToken,jobName:job.name,
-      item:{row:detail.row,field:detail.field,text:detail.text,confirmed:true,crop:base,observedAt:detail.observedAt}};
-    await write('trainingPending',records);
-    known[key]=true;
-    await write('trainingKnown',known);
+    if(changed) await writeMany([['trainingPending',records],['trainingKnown',known]]);
+  }
+
+  function queueReviewSnapshot() {
+    const source=activeSource;
+    const items=review.trainingReview().filter(item=>item.status!==0);
+    confirmations=confirmations.catch(()=>{}).then(()=>queueReview(items,source));
+    return confirmations;
   }
 
   async function sendConfirmations(children) {
-    await confirmations;
-    const pending = await read('trainingPending') || {};
-    const active = Object.entries(pending).filter(([,record]) => record.root === root);
-    if (!active.length) return;
-    const token = active[0][1].token;
-    const selected = active.filter(([,record]) => record.token === token).slice(0,100);
-    const ownerName = selected[0][1].jobName;
-    const job = selected.every(([,record]) => record.jobName===ownerName) ? jobs.find(item => item.name===ownerName) : undefined;
-    const scope=context('training',job);
-    await checkRoot(root,scope);
-    const blob = object({version:1,token,fields:selected.map(([,record]) => record.item)});
-    const name = 'review-' + await hex(await blob.arrayBuffer()) + '.json';
-    if (!children.some(f => f.name === name && f.ownedByMe && !f.shared)) {
-      await create({name,parents:[root],mimeType:'application/json'},blob,scope);
+    // One tick can flush several photos, including after a Sheets submission.
+    await confirmations.catch(()=>{});
+    const folder=root;
+    let checked=false;
+    for(let batch=0;batch<8;batch++){
+      const pending = await read('trainingPending') || {};
+      const active = Object.entries(pending).filter(([,record]) => record.root === folder);
+      if (!active.length || root!==folder) return;
+      const reviewToken=active[0][1].token;
+      const selected = active.filter(([,record]) => record.token === reviewToken).slice(0,100);
+      const ownerName = selected[0][1].jobName;
+      const job = selected.every(([,record]) => record.jobName===ownerName) ? jobs.find(item => item.name===ownerName) : undefined;
+      const scope=context('training',job);
+      if (!checked) { await checkRoot(folder,scope); checked=true; }
+      const blob = object({version:1,token:reviewToken,fields:selected.map(([,record]) => record.item)});
+      const name = 'review-' + await hex(await blob.arrayBuffer()) + '.json';
+      if (!children.some(f => f.name === name && f.ownedByMe && !f.shared)) {
+        await create({name,parents:[folder],mimeType:'application/json'},blob,scope);
+      }
+      confirmations = confirmations.catch(() => {}).then(async () => {
+        const latest = await read('trainingPending') || {};
+        for (const [key,value] of selected) if (JSON.stringify(latest[key]) === JSON.stringify(value)) delete latest[key];
+        await write('trainingPending',latest);
+      });
+      await confirmations;
     }
-    // The drive transfer is durable now. The PC deletes it only after its own durable receipt.
-    confirmations = confirmations.catch(() => {}).then(async () => {
-      const latest = await read('trainingPending') || {};
-      for (const [key,value] of selected) if (JSON.stringify(latest[key]) === JSON.stringify(value)) delete latest[key];
-      await write('trainingPending',latest);
-    });
-    await confirmations;
   }
   async function openCombined(startReview) {
     const originals = photoOrder, texts = textOrder;
@@ -1001,7 +1016,12 @@
       if (traffic) recordSheet(detail).catch(trafficError);
     });
     document.addEventListener('courtcut-review-field',({detail}) => {
-      confirmations=confirmations.catch(() => {}).then(() => rememberConfirmation(detail));
+      const source=activeSource;
+      confirmations=confirmations.catch(() => {}).then(() => queueReview([detail],source));
+      confirmations.catch(error=>errorText(error,showDrive));
+    });
+    document.addEventListener('courtcut-sheet-confirmed',()=>{
+      queueReviewSnapshot().then(()=>poll()).catch(error=>errorText(error,showDrive));
     });
     jobs = await read('jobs') || [];
     const config = await read('config') || {};
@@ -1079,6 +1099,7 @@
     document.addEventListener('courtcut-work-changed',()=>saveWork().catch(workError));
     document.addEventListener('courtcut-review-cleared',()=>clearWork().catch(workError));
     await saveWork(true);
+    await queueReviewSnapshot().catch(error=>errorText(error,showDrive));
     const job = visibleJob();
     if (job?.received) showOutcome(job);
     else if (job?.phase === 'error') showFailure(job);

@@ -830,19 +830,20 @@ function render(){
     document.body.classList.add('originalOpen');
   };
 
-  function reportConfirmation(confirmed){
+  function reportConfirmation(status){
     const offset=moved[moveId(item)];
     const canvas=$('singleCrop');
     document.dispatchEvent(new CustomEvent('courtcut-review-field',{detail:{
       photo:pi,row:ci,field:col,source:sources[pi],text:c.values[j],crop:box,observedAt:Date.now(),
-      confirmed:Boolean(confirmed&&canvas&&!canvas.classList.contains('hidden')&&
-        !(offset||[]).some(value=>value!==0)&&!skipType(c,j))
+      status, skipped:Boolean(skipType(c,j)),
+      issue:!box?'no_region':(offset||[]).some(value=>value!==0)?'crop_moved':
+        !canvas||canvas.classList.contains('hidden')?'preview_unavailable':null
     }}));
   }
   $('singleText').addEventListener('input',e=>{
     c.values[j]=e.target.value;
     c.status[j]=0;
-    reportConfirmation(false);
+    reportConfirmation(0);
     save();
     stats();
 
@@ -855,7 +856,7 @@ function render(){
 
   function mark(s){
     c.status[j]=s;
-    reportConfirmation(s===1);
+    reportConfirmation(s);
     save();
     stats();
 
@@ -1255,6 +1256,7 @@ $('sendSheet').onclick=async()=>{
   try{
     const groups=validation.active.map(({p})=>p.cases.map(c=>({values:c.values,status:c.status})));
     const result=await gasSend(secret,groups,validation.active.map(({i})=>sources[i]));
+    document.dispatchEvent(new Event('courtcut-sheet-confirmed'));
     localStorage.setItem(GAS_KEY,secret);
     const {added,skipped,addedPhotos}=result;
     const sheet={title:result.sheetName};
@@ -1326,6 +1328,16 @@ window.courtCutReview = Object.freeze({
       !skipType(newCase(cols.map(col => row[col] ?? '')), index);
   },
   setPendingRemote,
+  trainingReview() {
+    const observedAt=Date.now();
+    return data.flatMap((photo,pi)=>photo.cases.flatMap((row,ci)=>cols.map((field,j)=>{
+      const crop=crops[pi]?.cases?.[ci]?.[j] ?? null;
+      const movedCrop=(moved[pi+':'+ci+':'+j]||[]).some(value=>value!==0);
+      return {photo:pi,row:ci,field,source:sources[pi],text:row.values[j],status:row.status[j],crop,
+        observedAt,skipped:Boolean(skipType(row,j)),issue:!crop?'no_region':movedCrop?'crop_moved':
+          !photos[pi]?'preview_unavailable':null};
+    })));
+  },
   setStreamPending(value) {
     if(streamPending===value)return;
     streamPending=value;
@@ -1350,6 +1362,6 @@ render();
 })();
 </script>
 <script src="traffic.js?v=1"></script>
-<script src="remote.js?v=11"></script>
+<script src="remote.js?v=12"></script>
 </body>
 </html>
