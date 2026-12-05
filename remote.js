@@ -131,6 +131,7 @@
   let inputType = '', selecting = false, combinedPending=false;
   const textContents = new WeakMap();
   let activeSource=null, restoring=false, workReady=false;
+  let trainingConnection=null;
   let clearing=false, workWrites=Promise.resolve();
 
   function syncPhotos() {
@@ -762,11 +763,13 @@
         JSON.stringify(base)===JSON.stringify(detail.crop) && detail.text.trim();
       const key=[photo.trainingToken,detail.row,detail.field].join(':');
       const issue=detail.issue || (!base?'no_region':null);
-      const signature=JSON.stringify([detail.status,issue,confirmed?detail.text:null]);
+      const previewCrop=issue==='crop_moved' ? detail.previewCrop || null : null;
+      const referenceText=issue && detail.status===1 ? detail.text.trim().slice(0,400) : '';
+      const signature=JSON.stringify([2,detail.status,issue,confirmed?detail.text:null,previewCrop,referenceText]);
       if (known[key]===signature || (detail.status===0 && !known[key])) continue;
       const item={row:detail.row,field:detail.field,crop:base,observedAt:detail.observedAt,reviewStatus:detail.status};
       if (confirmed) Object.assign(item,{confirmed:true,text:detail.text});
-      else Object.assign(item,{action:'revoke',issue});
+      else Object.assign(item,{action:'revoke',issue,previewCrop,referenceText:referenceText||null});
       records[key]={root:job.root,token:photo.trainingToken,jobName:job.name,item};
       known[key]=signature;
       changed=true;
@@ -774,39 +777,163 @@
     if(changed) await writeMany([['trainingPending',records],['trainingKnown',known]]);
   }
 
-  function queueReviewSnapshot() {
+  function queueReviewSnapshot(snapshot) {
     const source=activeSource;
-    const items=review.trainingReview().filter(item=>item.status!==0);
-    confirmations=confirmations.catch(()=>{}).then(()=>queueReview(items,source));
+    const items=(snapshot || review.trainingReview()).filter(item=>item.status!==0);
+    return trainingUpdate(()=>queueReview(items,source));
+  }
+
+  function trainingUpdate(update) {
+    confirmations=confirmations.catch(()=>{}).then(update);
     return confirmations;
   }
 
-  async function sendConfirmations(children) {
-    // One tick can flush several photos, including after a Sheets submission.
+  async function trainingStatus(connection) {
+    if (connection) trainingConnection = connection;
+    const [pending,transfers,confirmed,history]=await Promise.all(
+      ['trainingPending','trainingTransfers','trainingConfirmed','trainingHistory'].map(read));
+    const transfersForFolder=Object.values(transfers || {}).filter(batch=>batch.root===root);
+    const records=Object.entries(pending || {}).filter(([,record])=>record.root===root);
+    const uploaded = new Map(transfersForFolder.filter(batch=>batch.sentAt && !batch.savedAt)
+      .flatMap(batch=>batch.entries.map(([key,record])=>[key,record.item.observedAt])));
+    const waiting=records.filter(([key,record])=>uploaded.get(key)===record.item.observedAt).length;
+    const saved=Object.values(confirmed || {}).filter(record=>record.root===root).length;
+    const date=value=>value ? new Date(value).toLocaleString('ja-JP') : '—';
+    const current=history?.[root] || {};
+    const enabled=trainingConnection?.root===root ? trainingConnection.enabled : null;
+    const protocol=trainingConnection?.root===root && trainingConnection.protocol===2;
+    el('trainingEnabled').textContent=enabled===null?'PCへの接続確認後に表示します':enabled?'有効':'無効';
+    el('trainingQueued').textContent=records.length-waiting;
+    el('trainingWaiting').textContent=waiting;
+    el('trainingSaved').textContent=saved;
+    el('trainingErrors').textContent=current.errors || 0;
+    el('trainingLastSend').textContent=date(current.lastSentAt);
+    el('trainingLastSave').textContent=date(current.lastSavedAt);
+    el('trainingHint').textContent=enabled && !protocol?'PCの更新後に自動送信を再開します。':
+      !token?'Google Driveへ接続すると送信を再開します。':'';
+  }
+
+  async function updateTrainingHistory(folder, changes) {
+    const history=await read('trainingHistory') || {};
+    const old=history[folder] || {};
+    history[folder]={...old,...changes,...(changes.errors ? {errors:(old.errors || 0)+changes.errors} : {})};
+    await write('trainingHistory',history);
+  }
+
+  async function sendConfirmations(children, allowUpload) {
     await confirmations.catch(()=>{});
-    const folder=root;
-    let checked=false;
-    for(let batch=0;batch<8;batch++){
-      const pending = await read('trainingPending') || {};
-      const active = Object.entries(pending).filter(([,record]) => record.root === folder);
-      if (!active.length || root!==folder) return;
-      const reviewToken=active[0][1].token;
-      const selected = active.filter(([,record]) => record.token === reviewToken).slice(0,100);
-      const ownerName = selected[0][1].jobName;
-      const job = selected.every(([,record]) => record.jobName===ownerName) ? jobs.find(item => item.name===ownerName) : undefined;
-      const scope=context('training',job);
-      if (!checked) { await checkRoot(folder,scope); checked=true; }
-      const blob = object({version:1,token:reviewToken,fields:selected.map(([,record]) => record.item)});
-      const name = 'review-' + await hex(await blob.arrayBuffer()) + '.json';
-      if (!children.some(f => f.name === name && f.ownedByMe && !f.shared)) {
-        await create({name,parents:[folder],mimeType:'application/json'},blob,scope);
+    const folder=root, scope=context('training');
+    const files=new Map(children.filter(f=>f.ownedByMe && !f.shared && f.mimeType==='application/json')
+      .map(f=>[f.name,f]));
+    const batches=await read('trainingTransfers') || {};
+    const getBatchName=hash=>'review-v2-'+hash+'.json';
+    const getAckName=hash=>'review-ack-'+hash+'.json';
+    for (const [hash,batch] of Object.entries(batches)) {
+      if (batch.root!==folder || root!==folder) continue;
+      const ackFile=files.get(getAckName(hash));
+      const problem=files.get('review-problem-'+hash+'.json');
+      if (!ackFile && problem && !batch.error && !batch.savedAt) {
+        const report=await (await media(problem.id,scope)).json();
+        if (report.version===2 && report.sha256===hash && ['storage','invalid'].includes(report.reason)) {
+          batch.error=report.reason;
+          await trainingUpdate(async()=>{
+            const history=await read('trainingHistory') || {};
+            const old=history[folder] || {};
+            history[folder]={...old,errors:(old.errors || 0)+1};
+            await writeMany([['trainingTransfers',batches],['trainingHistory',history]]);
+          });
+          el('trainingMessage').textContent=report.reason==='storage'?'PCで学習データを保存できませんでした。自動で再試行します。':
+            'PCがこの学習データと元のOCR記録を照合できませんでした。端末に保持しています。';
+        }
       }
-      confirmations = confirmations.catch(() => {}).then(async () => {
-        const latest = await read('trainingPending') || {};
-        for (const [key,value] of selected) if (JSON.stringify(latest[key]) === JSON.stringify(value)) delete latest[key];
-        await write('trainingPending',latest);
-      });
-      await confirmations;
+      if (!batch.sentAt && files.has(getBatchName(hash))) {
+        batch.sentAt=Date.now();
+        await write('trainingTransfers',batches);
+        await trainingUpdate(()=>updateTrainingHistory(folder,{lastSentAt:batch.sentAt}));
+      }
+      if (!batch.savedAt && ackFile) {
+        const ack=await (await media(ackFile.id,scope)).json();
+        if (ack.version!==2 || ack.sha256!==hash || !Number.isSafeInteger(ack.savedAt) || ack.savedAt<=0) {
+          throw new RemoteError('PCの学習データ保存確認を検証できませんでした。');
+        }
+        await trainingUpdate(async()=>{
+          const pending=await read('trainingPending') || {};
+          const confirmed=await read('trainingConfirmed') || {};
+          for (const [key,record] of batch.entries) {
+            const timestamp=record.item.observedAt;
+            if (pending[key]?.item.observedAt===timestamp) delete pending[key];
+            if ((confirmed[key]?.observedAt || 0)<=timestamp) {
+              confirmed[key]={root:folder,observedAt:timestamp};
+            }
+          }
+          batch.savedAt=ack.savedAt;
+          // Release the reviewed text from the transfer only after the receipt is durable in IndexedDB.
+          batch.entries=[];
+          delete batch.body;
+          const history=await read('trainingHistory') || {};
+          const old=history[folder] || {};
+          history[folder]={...old,lastSavedAt:Math.max(old.lastSavedAt || 0,ack.savedAt)};
+          await writeMany([['trainingPending',pending],['trainingConfirmed',confirmed],
+            ['trainingTransfers',batches],['trainingHistory',history]]);
+        });
+      }
+      if (batch.savedAt && !files.has(getBatchName(hash))) {
+        if(ackFile) {
+          try { await call(api,'/files/'+ackFile.id,{}, {method:'DELETE'},scope); }
+          catch(error){if(error.status!==404)throw error;}
+        }
+        delete batches[hash];
+        await write('trainingTransfers',batches);
+      }
+    }
+    if (!allowUpload || root!==folder) return;
+    let checked=false;
+    for (let count=0;count<8;count++) {
+      if (root!==folder) return;
+      const unsent=Object.entries(batches).find(([hash,batch])=>batch.root===folder && !batch.savedAt &&
+        !files.has(getBatchName(hash)) && (!batch.sentAt || Date.now()-batch.sentAt>60000));
+      let hash,batch;
+      if (unsent) {
+        [hash,batch]=unsent;
+      } else {
+        const assigned=new Set(Object.values(batches).flatMap(b=>b.entries.map(([key,record])=>
+          JSON.stringify([key,record.item.observedAt]))));
+        const records=Object.entries(await read('trainingPending') || {}).filter(([key,record])=>
+          record.root===folder && !assigned.has(JSON.stringify([key,record.item.observedAt])));
+        if (!records.length) return;
+        const token=records[0][1].token;
+        const entries=records.filter(([,record])=>record.token===token).slice(0,100);
+        batch={root:folder,entries,body:JSON.stringify({version:2,token,fields:entries.map(([,r])=>r.item)})};
+        hash=await hex(new TextEncoder().encode(batch.body));
+        batches[hash]=batch;
+        await write('trainingTransfers',batches);
+      }
+      const name=getBatchName(hash);
+      if (!checked) {
+        await checkRoot(folder,scope);
+        checked=true;
+      }
+      if (!batch.driveId) {
+        const response=await json(api,'/files/generateIds',{count:1,space:'drive'},{},scope);
+        batch.driveId=response.ids?.[0];
+        if (!idPattern.test(batch.driveId || '')) throw new RemoteError('学習データの転送IDを取得できませんでした。');
+        await write('trainingTransfers',batches);
+      }
+      // If Drive deleted the transaction after a receipt, a fresh listing will show the receipt.
+      // A retry uses the same Drive ID to survive a lost POST response.
+      try {
+        const sent=await create({id:batch.driveId,name,parents:[folder],mimeType:'application/json'},
+          new Blob([batch.body],{type:'application/json'}),scope);
+        files.set(name,sent);
+      } catch(error) {
+        // A previously used ID can be gone if the server already saved the content.
+        // Retry with a fresh ID on the next poll only after checking for the receipt again.
+        if (error.status===404) { delete batch.driveId; await write('trainingTransfers',batches); }
+        throw error;
+      }
+      batch.sentAt=Date.now();
+      await write('trainingTransfers',batches);
+      await trainingUpdate(()=>updateTrainingHistory(folder,{lastSentAt:batch.sentAt}));
     }
   }
   async function openCombined(startReview) {
@@ -905,15 +1032,21 @@
       const offlineAfter = Math.max(75, Math.min(300, Number(connection.interval) || 10) * 3);
       el('remotePC').textContent = Date.now()/1000 - stamp < offlineAfter ? 'PC接続中' : 'PCオフライン';
       el('remoteLastConnection').textContent = stamp ? '最終接続 ' + new Date(stamp*1000).toLocaleString('ja-JP') : '';
+      const trainingFolder=root;
+      const trainingState={root:trainingFolder,enabled:typeof connection.training==='boolean'?connection.training:null,
+        protocol:connection.trainingProtocol};
+      try { await sendConfirmations(children,connection.training===true && connection.trainingProtocol===2); }
+      catch(error) {
+        await trainingUpdate(()=>updateTrainingHistory(trainingFolder,{errors:1}));
+        el('trainingMessage').textContent=error.message || '学習データの送受信に失敗しました。';
+      }
+      await trainingStatus(trainingState);
       const pending = jobs.filter(item => item !== job && !item.discarded && item.root === root &&
         (activePhases.includes(item.phase) || (item.phase === 'complete' &&
           children.some(file => file.id === item.ids?.[0]))));
       for (const item of [job,...pending]) {
         if (busy || clearing) break;
         if (item?.root === root && !item.discarded && item.phase !== 'uploading') await pollJob(item,children);
-      }
-      if (connection.training === true && Date.now()/1000 - stamp < offlineAfter) {
-        await sendConfirmations(children);
       }
     } finally {
       polling = false;
@@ -1011,6 +1144,15 @@
     db = await database();
     const trafficError = () => { el('trafficError').hidden=false; };
     el('openSettings').addEventListener('click', () => renderTraffic().catch(trafficError));
+    el('openSettings').addEventListener('click', () => trainingStatus().catch(workError));
+    el('trainingSend').onclick=async()=>{
+      try {
+        await queueReviewSnapshot();
+        if (!token) await connect();
+        await poll();
+        await trainingStatus();
+      } catch(error) { el('trainingMessage').textContent=error.message; }
+    };
     el('trafficJob').addEventListener('change', () => renderTraffic().catch(trafficError));
     document.addEventListener('courtcut-sheet-traffic',({detail}) => {
       if (traffic) recordSheet(detail).catch(trafficError);
@@ -1020,8 +1162,11 @@
       confirmations=confirmations.catch(() => {}).then(() => queueReview([detail],source));
       confirmations.catch(error=>errorText(error,showDrive));
     });
+    window.courtCutTrainingCheckpoint=items=>queueReviewSnapshot(items).catch(error=>{
+      el('trainingMessage').textContent=error.message || '端末に学習データを保存できませんでした。';
+    });
     document.addEventListener('courtcut-sheet-confirmed',()=>{
-      queueReviewSnapshot().then(()=>poll()).catch(error=>errorText(error,showDrive));
+      poll().catch(error=>errorText(error,showDrive));
     });
     jobs = await read('jobs') || [];
     const config = await read('config') || {};
@@ -1073,6 +1218,7 @@
     setInterval(check, 10000);
     document.addEventListener('visibilitychange', check);
     window.addEventListener('pageshow', check);
+    window.addEventListener('online', check);
     const workspace=await read('workspace');
     const inputs=await read('workspaceFiles');
     const saved = lastReview && await read('result:' + lastReview);

@@ -259,9 +259,9 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
 }
 #settingsDriveState{margin:0;overflow-wrap:anywhere}
 #trafficJob{width:100%;min-width:0}
-#trafficDetails{width:100%;margin:0}
-#trafficDetails dt{font-weight:700}
-#trafficDetails dd{margin:0 0 8px;overflow-wrap:anywhere}
+#trafficDetails,.trainingDetails{width:100%;margin:0}
+#trafficDetails dt,.trainingDetails dt{font-weight:700}
+#trafficDetails dd,.trainingDetails dd{margin:0 0 8px;overflow-wrap:anywhere}
 #trafficTotals,#trafficUncertain{margin:0;overflow-wrap:anywhere}
 </style>
 </head>
@@ -377,6 +377,21 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
     <button class="secondary" id="gasKeyReset" type="button">送信キーを変更</button>
     <button class="secondary" id="sendSheet" type="button">スプレッドシートに送信</button>
     <div id="sheetStatus">送信先：開廷表 ／ 一番左のシート</div>
+  </section>
+  <section class="card settingsCard" aria-labelledby="trainingTitle">
+    <h2 id="trainingTitle">学習データの送信状況</h2>
+    <p>PCでの学習データ蓄積 <strong id="trainingEnabled">接続未確認</strong></p>
+    <dl class="trainingDetails">
+      <dt>未送信項目数</dt><dd id="trainingQueued">0</dd>
+      <dt>受信確認待ちの項目数</dt><dd id="trainingWaiting">0</dd>
+      <dt>PCへの保存確認済み項目数</dt><dd id="trainingSaved">0</dd>
+      <dt>送信エラー件数</dt><dd id="trainingErrors">0</dd>
+      <dt>最終送信日時</dt><dd id="trainingLastSend">—</dd>
+      <dt>最終PC保存確認日時</dt><dd id="trainingLastSave">—</dd>
+    </dl>
+    <button class="secondary" id="trainingSend" type="button">未送信データを送信</button>
+    <p id="trainingHint" class="muted"></p>
+    <p id="trainingMessage" role="status"></p>
   </section>
   <section class="card settingsCard" aria-labelledby="trafficTitle">
     <h2 id="trafficTitle">通信量</h2>
@@ -576,6 +591,13 @@ function resumeFromSaved(){
 function moveId(item){
   return `${item.pi}:${item.ci}:${item.j}`;
 }
+function adjustedTrainingCrop(box,offset){
+  if(!Array.isArray(box)||box.length!==4||!offset?.some(value=>value!==0))return null;
+  const [x,y,w,h]=box;
+  const top=Math.max(0,y-.10*h),height=Math.min(1,y+1.10*h)-top;
+  return [Math.max(0,Math.min(1-w,x+offset[0])),
+    Math.max(0,Math.min(1-height,top+offset[1])),w,height];
+}
 function cropPixels(img,box){
   if(!box)return null;
   const w=img.naturalWidth,h=img.naturalHeight;
@@ -703,8 +725,10 @@ function showCrop(item){
 
     const finish=e=>{
       if(!pointer||e.pointerId!==pointer.id)return;
+      const changed=offset[0]!==pointer.ox||offset[1]!==pointer.oy;
       moved[key]=offset;
       try{saveMoves();}catch(err){}
+      if(changed)canvas.dispatchEvent(new Event('courtcut-preview-moved'));
       pointer=null;
     };
 
@@ -834,12 +858,23 @@ function render(){
     const offset=moved[moveId(item)];
     const canvas=$('singleCrop');
     document.dispatchEvent(new CustomEvent('courtcut-review-field',{detail:{
-      photo:pi,row:ci,field:col,source:sources[pi],text:c.values[j],crop:box,observedAt:Date.now(),
-      status, skipped:Boolean(skipType(c,j)),
+      photo:pi,row:ci,field:col,source:sources[pi],text:c.values[j],crop:box,
+      observedAt:status!==0 ? c.reviewTimes?.[j] || Date.now() : Date.now(),
+      status, skipped:Boolean(skipType(c,j)),previewCrop:adjustedTrainingCrop(box,offset),
       issue:!box?'no_region':(offset||[]).some(value=>value!==0)?'crop_moved':
         !canvas||canvas.classList.contains('hidden')?'preview_unavailable':null
     }}));
   }
+  $('singleCrop')?.addEventListener('courtcut-preview-moved',()=>{
+    if(c.status[j]!==0){
+      c.status[j]=0;
+      c.reviewTimes ??= [];
+      c.reviewTimes[j]=Date.now();
+      reportConfirmation(0);
+      save();
+      render();
+    }
+  });
   $('singleText').addEventListener('input',e=>{
     c.values[j]=e.target.value;
     c.status[j]=0;
@@ -856,6 +891,8 @@ function render(){
 
   function mark(s){
     c.status[j]=s;
+    c.reviewTimes ??= [];
+    c.reviewTimes[j]=Date.now();
     reportConfirmation(s);
     save();
     stats();
@@ -1254,7 +1291,8 @@ $('sendSheet').onclick=async()=>{
   if(doneButton)doneButton.disabled=true;
   setSheetStatus('GASに送信しています…');
   try{
-    const groups=validation.active.map(({p})=>p.cases.map(c=>({values:c.values,status:c.status})));
+    const groups=validation.active.map(({p})=>p.cases.map(c=>({values:[...c.values],status:[...c.status]})));
+    await window.courtCutTrainingCheckpoint?.(window.courtCutReview.trainingReview());
     const result=await gasSend(secret,groups,validation.active.map(({i})=>sources[i]));
     document.dispatchEvent(new Event('courtcut-sheet-confirmed'));
     localStorage.setItem(GAS_KEY,secret);
@@ -1332,9 +1370,11 @@ window.courtCutReview = Object.freeze({
     const observedAt=Date.now();
     return data.flatMap((photo,pi)=>photo.cases.flatMap((row,ci)=>cols.map((field,j)=>{
       const crop=crops[pi]?.cases?.[ci]?.[j] ?? null;
-      const movedCrop=(moved[pi+':'+ci+':'+j]||[]).some(value=>value!==0);
+      const offset=moved[pi+':'+ci+':'+j];
+      const movedCrop=offset?.some(value=>value!==0);
       return {photo:pi,row:ci,field,source:sources[pi],text:row.values[j],status:row.status[j],crop,
-        observedAt,skipped:Boolean(skipType(row,j)),issue:!crop?'no_region':movedCrop?'crop_moved':
+        observedAt:row.reviewTimes?.[j] || observedAt,previewCrop:adjustedTrainingCrop(crop,offset),
+        skipped:Boolean(skipType(row,j)),issue:!crop?'no_region':movedCrop?'crop_moved':
           !photos[pi]?'preview_unavailable':null};
     })));
   },
@@ -1362,6 +1402,6 @@ render();
 })();
 </script>
 <script src="traffic.js?v=1"></script>
-<script src="remote.js?v=12"></script>
+<script src="remote.js?v=13"></script>
 </body>
 </html>
