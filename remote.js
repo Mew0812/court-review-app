@@ -35,12 +35,17 @@
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
-  const write = (key, value) => new Promise((resolve, reject) => {
+  const writeMany = entries => new Promise((resolve, reject) => {
     const transaction = db.transaction('state', 'readwrite');
-    transaction.objectStore('state').put(value, key);
+    const state=transaction.objectStore('state');
+    for(const [key,value] of entries) {
+      if(value===undefined)state.delete(key);
+      else state.put(value,key);
+    }
     transaction.oncomplete = resolve;
     transaction.onabort = transaction.onerror = () => reject(transaction.error);
   });
+  const write = (key,value) => writeMany([[key,value]]);
   const persist = () => write('jobs', jobs);
   const traffic = window.courtCutTraffic;
   const context = (category,job,fileBytes) => ({category,fileBytes,job:job && {
@@ -121,28 +126,27 @@
   class RemoteError extends Error {}
   const collator = new Intl.Collator('ja', {numeric:true, sensitivity:'base'});
   const compareNames = (a,b) => collator.compare(a,b) || (a < b ? -1 : Number(a > b));
-  const nameOrder = files => [...files].sort((a,b) => compareNames(a.name,b.name));
-  const sortModes = ['manual','asc','desc'];
-  const orderSetting = (name, fallback) => {
-    try {
-      const value = localStorage.getItem('court-review-order-' + name);
-      return sortModes.includes(value) ? value : fallback;
-    } catch { return fallback; }
-  };
-  const sorted = (files,mode) => mode === 'manual' ? [...files] :
-    mode === 'asc' ? nameOrder(files) : nameOrder(files).reverse();
-  let photoMode = orderSetting('photos','manual'), textMode = orderSetting('json','asc');
   const sameOrder = (a,b) => a.length === b.length && a.every((file,i) => file === b[i]);
-  let loadedPhotos = [], photoOrder = [], textOrder = [];
-  let inputType = '', selecting = false;
+  let photoOrder = [], textOrder = [], confirmedPairs = {};
+  let inputType = '', selecting = false, combinedPending=false;
   const textContents = new WeakMap();
+  let activeSource=null, restoring=false, workReady=false;
+  let clearing=false, workWrites=Promise.resolve();
 
   function syncPhotos() {
-    const current = review.photoFiles();
-    if (!sameOrder(current, loadedPhotos)) {
-      loadedPhotos = current;
-      photoOrder = sorted(current,photoMode);
-    }
+    const files=review.photoFiles();
+    if (!sameOrder(files,photoOrder)) photoOrder=files;
+  }
+  const workError=()=>{el('workSaveError').hidden=false;};
+  function saveWork(inputs=false) {
+    if (!workReady || restoring || clearing) return Promise.resolve();
+    const entries=[['workspace',structuredClone({source:activeSource,review:review.snapshot()})]];
+    if(inputs)entries.push(['workspaceFiles',structuredClone({files:review.photoFiles(),texts:textOrder,
+      type:inputType,pairs:confirmedPairs,combinedPending})]);
+    const pending=workWrites.catch(()=>{}).then(()=>writeMany(entries));
+    workWrites=pending;
+    pending.catch(workError);
+    return pending;
   }
   function readInput(file) {
     if (!textContents.has(file)) {
@@ -173,185 +177,77 @@
     const documents = await Promise.all(texts.map(readInput));
     const entries = documents.flatMap(({payload},i) => payload.photos.map((item,index) =>
       ({filename:item.filename, file:texts[i].name, index, item})));
-    if (inputType === 'combined') {
-      const matches = combinedIndices(entries.map(entry=>entry.item), originals);
-      const rows = entries.map((entry,index) => ({...entry, position:matches[index], photo:originals[matches[index]].name}));
-      rows.sort((a,b) => a.position - b.position);
-      return {rows, documents, count:entries.length};
-    }
-    const photoNames = new Set(originals.map(photo => basename(photo.name)));
-    const rows = entries.map((entry,index) => {
-      const name = basename(entry.filename);
-      const matches = name && name === basename(originals[index]?.name);
-      return {...entry, photo:originals[index]?.name, matches, conflict:!matches && photoNames.has(name)};
+    const names=originals.map(photo=>basename(photo.name));
+    const requested=entries.map((entry,index)=>{
+      if (Object.hasOwn(confirmedPairs,index)) return confirmedPairs[index];
+      const name=basename(entry.filename);
+      const matches=names.flatMap((candidate,i)=>name && candidate===name?[i]:[]);
+      return matches.length===1?matches[0]:null;
     });
-    return {rows, count:entries.length, conflicts:rows.filter(row => row.conflict).length,
-      unverified:rows.filter(row => !row.matches).length};
+    const rows=entries.map((entry,index)=>({...entry, position:requested[index],
+      conflict:requested[index]!==null&&requested.filter(position=>position===requested[index]).length>1}));
+    return {rows,documents,count:entries.length,
+      resolved:rows.every(row=>Number.isInteger(row.position)&&originals[row.position]&&!row.conflict)};
   }
-  function combinedIndices(entries, originals) {
-    const names = new Map();
-    for (const [index,photo] of originals.entries()) {
-      const name = basename(photo.name);
-      if (names.has(name)) throw new RemoteError('同名の原本写真が複数あります。名前を区別して選び直してください。');
-      names.set(name,index);
-    }
-    const used = new Set();
-    return entries.map(photo => {
-      const name = basename(photo.filename);
-      if (!name || !names.has(name)) throw new RemoteError('結合JSONに対応する原本写真がありません（' +
-        (photo.filename || 'ファイル名なし') + '）。原本のファイル名を確認してください。');
-      if (used.has(name)) throw new RemoteError('複数の写真情報が同じ原本を指しています（' + photo.filename + '）。');
-      used.add(name);
-      return names.get(name);
-    });
-  }
-  const countMessage = (photos, count) => '原本写真 ' + photos + '枚 ／ JSON内の写真情報 ' + count + '件';
 
-  async function showPairing(originals, texts) {
-    const status = el('remotePairStatus');
-    const preview = el('remotePairing');
-    preview.hidden = true;
-    el('remotePairRows').replaceChildren();
-    status.textContent = originals.length && texts.length ? '写真とJSONの対応を確認中…' : '';
+  function combinedIndices(entries, originals) {
+    const names=originals.map(photo=>basename(photo.name));
+    const indices=entries.map(entry=>names.indexOf(basename(entry.filename)));
+    if (new Set(names).size!==names.length || indices.some(i=>i<0) || new Set(indices).size!==indices.length) {
+      throw new RemoteError('結合JSONに対応する原本写真を設定で確認してください。');
+    }
+    return indices;
+  }
+
+  async function showPairing(originals,texts) {
+    const status=el('remotePairStatus'), preview=el('remotePairing'), list=el('remotePairRows');
+    preview.hidden=true;
+    list.replaceChildren();
+    status.textContent='';
     if (!originals.length || !texts.length) return;
     try {
-      const result = await pairing(originals,texts);
-      if (originals !== photoOrder || texts !== textOrder) return;
-      status.textContent = inputType === 'combined' ? result.count + '枚の原本と対応しました。確認を開始できます。' :
-        countMessage(originals.length,result.count) +
-        (result.count !== originals.length ? '。件数が一致していません。' :
-          result.conflicts ? '。別の位置に同名の写真があります。順番を確認してください。' :
-          result.unverified ? '。名前が異なる組み合わせを確認してください。' : '。');
-      el('remotePairRows').replaceChildren(...result.rows.map(row => {
-        const item = document.createElement('li');
-        item.textContent = (row.photo || '原本なし') + ' → ' + row.file + ' 内の ' +
-          (row.index+1) + '枚目' + (row.filename ? '（' + row.filename + '）' : '') +
-          (row.conflict ? ' ／ 原本一覧の別の位置に同名の写真あり' : '');
-        if (row.conflict) item.dataset.nameConflict = '';
+      const result=await pairing(originals,texts);
+      if (originals!==photoOrder || texts!==textOrder) return;
+      status.textContent='原本写真 '+originals.length+'枚 ／ JSON内の写真情報 '+result.count+'件'+
+        (result.resolved?'。対応を確認できます。':'。対応する原本写真を指定してください。');
+      const previews=review.photoPreviews();
+      list.replaceChildren(...result.rows.map((row,index)=>{
+        const item=document.createElement('li'), label=document.createElement('label');
+        label.textContent=row.file+' の '+(row.index+1)+'枚目'+(row.filename?'（'+row.filename+'）':'')+' ';
+        const select=document.createElement('select');
+        select.add(new Option('原本写真を選択',''));
+        originals.forEach((photo,i)=>select.add(new Option((i+1)+'枚目 '+photo.name,String(i))));
+        select.value=row.position===null?'':String(row.position);
+        select.disabled=busy||receiving;
+        select.onchange=()=>{
+          confirmedPairs[index]=select.value===''?null:Number(select.value);
+          saveWork(true).catch(workError);
+          showPairing(photoOrder,textOrder);
+        };
+        label.append(select);
+        item.append(label);
+        const previewURL=previews.get(originals[row.position]);
+        if(previewURL){
+          const image=document.createElement('img');
+          image.src=previewURL;
+          image.alt='対応する原本';
+          image.loading='lazy';
+          item.append(image);
+        }
+        if(row.conflict)item.dataset.nameConflict='';
         return item;
       }));
-      preview.hidden = false;
-    } catch (error) {
-      if (originals === photoOrder && texts === textOrder) status.textContent = error.message;
+      preview.hidden=false;
+    } catch(error) {
+      if (originals===photoOrder && texts===textOrder) status.textContent=error.message;
     }
   }
 
-  function reorder(list, from, to, setter, focus) {
-    if (orderLocked() || from === to || to < 0 || to >= list.length) return;
-    const ordered = [...list];
-    ordered.splice(to,0,ordered.splice(from,1)[0]);
-    setter(ordered);
-    renderInputOrder();
-    if (focus) focus.children[to].firstElementChild.focus();
-  }
-  function renderOrderList(container, files, previews, setter) {
-    const scroll = container.scrollTop;
-    container.replaceChildren(...files.map((file,index) => {
-      const row = document.createElement('li');
-      row.className = 'orderRow';
-      const button = document.createElement('button');
-      button.className = 'secondary orderItem';
-      button.type = 'button';
-      const number = document.createElement('span');
-      number.textContent = String(index+1);
-      button.append(number);
-      if (previews?.has(file)) {
-        const image = document.createElement('img');
-        image.src = previews.get(file);
-        image.alt = '';
-        image.loading = 'lazy';
-        image.draggable = false;
-        button.append(image);
-      }
-      const name = document.createElement('span');
-      name.textContent = file.name;
-      button.append(name);
-      row.append(button);
-      if (files.length > 1) {
-        button.onkeydown = event => {
-          if (button.disabled || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')) return;
-          event.preventDefault();
-          reorder(files,index,index+(event.key === 'ArrowUp' ? -1 : 1),setter,container);
-        };
-        enableOrderDrag(button,row,container,index,to => reorder(files,index,to,setter));
-      }
-      return row;
-    }));
-    container.scrollTop = scroll;
-  }
-  function enableOrderDrag(button, row, list, from, drop) {
-    let pointer, startX, startY, y, timer, frame, target, dragging = false, scrolling = false;
-    const clearLine = () => target?.classList.remove('insertBefore','insertAfter');
-    function placeLine() {
-      const rows = Array.from(list.children);
-      const next = rows.find(item => y <= item.getBoundingClientRect().bottom) || rows.at(-1);
-      if (next !== target) {
-        clearLine();
-        target = next;
-        if (target !== row) target.classList.add(rows.indexOf(target) < from ? 'insertBefore' : 'insertAfter');
-      }
-    }
-    function step() {
-      const bounds = list.getBoundingClientRect();
-      if (y < bounds.top+24) list.scrollTop -= 10;
-      else if (y > bounds.bottom-24) list.scrollTop += 10;
-      placeLine();
-      frame = requestAnimationFrame(step);
-    }
-    const finish = (event, commit) => {
-      if (pointer !== event.pointerId) return;
-      clearTimeout(timer);
-      cancelAnimationFrame(frame);
-      if (dragging && commit) {
-        y = event.clientY;
-        placeLine();
-      }
-      clearLine();
-      row.classList.remove('dragging');
-      const to = dragging && commit ? Array.from(list.children).indexOf(target) : -1;
-      pointer = undefined;
-      target = undefined;
-      dragging = scrolling = false;
-      if (to >= 0) drop(to);
-    };
-    button.oncontextmenu = event => event.preventDefault();
-    button.onpointerdown = event => {
-      if (!event.isPrimary || event.button !== 0 || orderLocked() || button.disabled) return;
-      pointer = event.pointerId;
-      startX = event.clientX;
-      startY = y = event.clientY;
-      button.setPointerCapture(pointer);
-      timer = setTimeout(() => {
-        dragging = true;
-        row.classList.add('dragging');
-        step();
-      }, 325);
-    };
-    button.onpointermove = event => {
-      if (event.pointerId !== pointer) return;
-      if (!dragging && Math.hypot(event.clientX-startX,event.clientY-startY) > 12) {
-        clearTimeout(timer);
-        scrolling = event.pointerType === 'touch';
-      }
-      if (scrolling) {
-        const top = list.scrollTop;
-        const dy = y-event.clientY;
-        list.scrollTop += dy;
-        if (list.scrollTop === top) window.scrollBy(0,dy);
-      }
-      y = event.clientY;
-    };
-    button.onpointerup = event => finish(event,true);
-    button.onpointercancel = button.onlostpointercapture = event => finish(event,false);
-  }
   function renderInputOrder() {
-    document.body.classList[inputType === 'combined' ? 'add' : 'remove']('combinedInput');
-    renderOrderList(el('remoteTextOrder'),textOrder,null,files => { textOrder = files; });
-    renderOrderList(el('remotePhotoOrder'),photoOrder,review.photoPreviews(),files => { photoOrder = files; });
-    el('remoteTextsTitle').textContent = 'JSON（' + textOrder.length + '件）';
-    el('remotePhotoTitle').textContent = '写真（' + photoOrder.length + '枚）';
-    el('remoteTextsNames').textContent = inputType === 'combined' ? '結合JSON' :
-      inputType === 'transcript' ? '文字起こしのみのJSON' : '';
+    document.body.classList.toggle('combinedInput', combinedPending);
+    el('photoCount').textContent=photoOrder.length?'原本写真 '+photoOrder.length+'枚':'';
+    el('remoteTextsNames').textContent=inputType ? (inputType==='combined'?'結合JSON':'文字起こしJSON')+' ／ '+
+      textOrder.map(file=>file.name).join('、'):'';
     showPairing(photoOrder,textOrder);
     updateSendButton();
   }
@@ -359,29 +255,18 @@
     files.map(file => [file.name, file.size, file.lastModified])));
   const pendingInputs = key => jobs.some(job =>
     job.root === root && job.inputKey === key && activePhases.includes(job.phase));
-  function orderLocked() {
-    return busy || receiving || selecting || document.body.classList.contains('reviewMode') ||
-      jobs.some(job => job.root === root && activePhases.includes(job.phase));
-  }
   function updateSendButton() {
     el('remoteSend').disabled = busy || receiving || selecting || inputType === 'combined' || !photoOrder.length ||
       pendingInputs(inputKey(photoOrder, textOrder));
     el('remoteChooseTexts').disabled = busy || receiving || selecting;
     el('photos').disabled = busy || receiving;
     el('startReview').disabled = busy || receiving || selecting;
-    const locked = orderLocked();
-    for (const [select,list,mode] of [['remoteSortTexts','remoteTextOrder',textMode],
-                                     ['remoteSortPhotos','remotePhotoOrder',photoMode]]) {
-      el(select).disabled = locked;
-      el(select).value = mode;
-      for (const row of el(list).children) row.firstElementChild.disabled = locked || mode !== 'manual';
-    }
     const original = reviewJob(visibleJob());
     const retry = el('retryFailed');
     retry.hidden = !original?.outcome?.failed.length;
     retry.disabled = busy || receiving || jobs.some(job => job.reviewRoot === original?.name &&
       activePhases.includes(job.phase));
-    el('clear').disabled = busy || receiving;
+    el('clear').disabled = busy || receiving || clearing;
   }
   function outcome(payload) {
     const failed = (payload.remoteSummary?.failed || []).map(({photoNumber, reason}) => ({photoNumber, reason}));
@@ -540,6 +425,8 @@
     if (root) await checkRoot(root);
     await write('config', {client, root});
     showDrive(root ? 'Google Driveに接続しました。' : '専用フォルダを作成してください。');
+    const job=currentJob();
+    if(job?.root===root && job.phase==='uploading' && !job.discarded)await uploadFiles(job);
   }
   async function ensureFolder() {
     if (root) {
@@ -576,16 +463,20 @@
     if (originals !== photoOrder || texts !== textOrder) {
       throw new RemoteError('確認中にファイルの選択が変わりました。順番を確認し、もう一度処理を依頼してください。');
     }
-    const counts = countMessage(originals.length,result.count);
-    if (result.count !== originals.length) throw new RemoteError('写真の件数が一致しません。' + counts + '。');
-    el('remotePairing').open = true;
-    const warning = result.conflicts ? '\n別の位置に同名の写真があります。' :
-      result.unverified ? '\nファイル名が一致しない、またはJSONに写真名がない組み合わせがあります。' : '';
-    if (!confirm(counts + warning + '\n画面に表示した順番で写真とJSONを対応付けて送信しますか？')) {
-      show('送信を取りやめました。写真とJSONの対応を確認してください。');
+    if (!result.resolved || result.count!==originals.length) {
+      el('openSettings').click();
+      throw new RemoteError('設定の「写真とJSONの対応を確認」で、原本ごとに対応を確定してください。');
+    }
+    const ordered=[...result.rows].sort((a,b)=>a.position-b.position);
+    if(result.rows.every((row,index)=>row.position===index)) {
+      await queueFiles(originals,texts,inputKey(originals,texts));
       return;
     }
-    await queueFiles(originals, texts, inputKey(originals, texts));
+    const metadata=Object.assign({},...result.documents.map(doc=>doc.payload).reverse());
+    const payload={...metadata,photos:ordered.map(row=>row.item)};
+    const matched=new File([JSON.stringify(payload)],'matched-transcript.json',{type:'application/json'});
+    await queueFiles(originals,[matched],inputKey(originals,texts));
+
   }
   async function queueFiles(originals, texts, key, retry = {}) {
     const files = [...originals, ...texts];
@@ -607,6 +498,7 @@
     await persist();
     currentRequest = {name:job.name,hidden:false};
     await write('currentRequest',currentRequest);
+    if(job.reviewRoot && activeSource===job.reviewRoot)review.setStreamPending(true);
     try {
       await uploadFiles(job);
     } catch (error) {
@@ -646,20 +538,33 @@
       job.ids = response.ids;
       await persist();
     }
+    if (!job.partIds) {
+      const count=job.assets.filter(asset=>asset.key.startsWith('photo-')).length;
+      const response=await json(api,'/files/generateIds',{count,space:'drive'}, {},setup);
+      job.partIds=response.ids;
+      await persist();
+    }
     const [folder, control, ready, result, ...assetIds] = job.ids;
     await create({id:folder, name:job.name, parents:[job.root], mimeType:folderType},undefined,setup);
     const manifest = [];
+    job.uploaded ||= {};
     for (const [i, asset] of job.assets.entries()) {
       showJob(job,'送信中 ／ ' + (i+1) + ' / ' + job.assets.length + ' ファイル');
-      const sha256 = await hex(await asset.file.arrayBuffer());
-      await create({id:assetIds[i], name:asset.key, parents:[folder]}, asset.file,
-        context(asset.key.startsWith('photo-') ? 'photo' : 'transcript',job,asset.file.size));
+      let sha256=job.uploaded[asset.key];
+      if(!sha256){
+        sha256 = await hex(await asset.file.arrayBuffer());
+        await create({id:assetIds[i], name:asset.key, parents:[folder]}, asset.file,
+          context(asset.key.startsWith('photo-') ? 'photo' : 'transcript',job,asset.file.size));
+        job.uploaded[asset.key]=sha256;
+        await persist();
+      }
       manifest.push({id:assetIds[i], key:asset.key, name:asset.name, size:asset.size, sha256});
     }
     await create({id:control, name:'control.json', mimeType:'application/json', parents:[folder]},
       object({attempt:job.attempt}),setup);
     await create({id:ready, name:'request.json', mimeType:'application/json', parents:[folder]},
-      object({version:1, job:job.name, control, result, files:manifest, positions:job.positions, mode:job.mode}),setup);
+      object({version:1, job:job.name, control, result, files:manifest, positions:job.positions, mode:job.mode,
+        parts:job.partIds}),setup);
     job.phase = 'queued';
     job.assets = job.assets.filter(asset => asset.key.startsWith('photo'));
     await persist();
@@ -749,7 +654,7 @@
     const snapshot = review.snapshot();
     const payload = JSON.parse(saved.raw);
     const originals = saved.assets.map(asset => asset.file);
-    const indices = saved.manual ? combinedIndices(payload.photos,originals) : undefined;
+    const indices = saved.manual ? saved.indices || combinedIndices(payload.photos,originals) : undefined;
     let state = snapshot;
     if (previous !== job.name) {
       const hasCases = snapshot.data.some(photo => photo.cases.length);
@@ -763,6 +668,7 @@
       }
       state = await read('review:' + job.name);
     }
+    restoring=true;
     try {
       if (saved.manual) {
         const byPhoto = Array(originals.length);
@@ -775,6 +681,7 @@
       }
       review.setPendingRemote(saved.manual ? saved.pending : outcome(payload).failed.map(failure => failure.photoNumber));
       if (saved.manual) await write('result:' + job.name,saved);
+      activeSource=job.name;
       await write('lastReview', job.name);
     } catch (error) {
       review.restore(snapshot);
@@ -782,8 +689,56 @@
       review.saveState();
       throw error;
     } finally {
+      restoring=false;
       syncPhotos();
       renderInputOrder();
+    }
+    await saveWork(true);
+  }
+
+  async function appendResult(job, saved, waiting) {
+    const owner=reviewJob(job);
+    if (!owner || owner.discarded) return;
+    if (activeSource!==owner.name) {
+      if (job !== visibleJob() || job.deferReview || document.body.classList.contains('reviewMode')) return;
+      await useSaved(owner,saved);
+    } else {
+      const loaded=await review.loadReviewJSON(new File([saved.raw],saved.result,{type:'application/json'}),undefined,true);
+      if(!loaded)throw new RemoteError('写真の確認項目を追加できませんでした。');
+      review.setPendingRemote(outcome(JSON.parse(saved.raw)).failed.map(item=>item.photoNumber));
+    }
+    review.setStreamPending(waiting);
+    await saveWork();
+  }
+
+  async function receiveParts(job, files) {
+    if (!job.partIds?.length) return;
+    const positions=job.positions || job.assets.map((_,i)=>i+1);
+    const owner=reviewJob(job);
+    if(!owner || owner.discarded)return;
+    const target='result:'+owner.name, receipt='parts:'+job.name;
+    const received=await read(receipt) || {};
+    for(const [i,position] of positions.entries()) {
+      const part=files.find(file=>file.id===job.partIds[i]&&file.name===`part-${position}.json`);
+      if(!part || received[position]===part.id)continue;
+      const packet=await (await media(part.id,context('result',job))).json();
+      if(packet.job!==job.name || packet.attempt!==job.attempt || packet.photo?.photoNumber!==position){
+        throw new RemoteError('受信した写真結果の依頼番号が一致しません。');
+      }
+      validate({version:1,photos:[packet.photo]},[job.assets[i]],[position]);
+      const old=await read(target);
+      const payload=old ? JSON.parse(old.raw) : {version:1,photos:[],remoteSummary:{total:owner.assets.length,failed:[]}};
+      const existing=payload.photos.find(photo=>photo.photoNumber===position);
+      if(existing && await review.sourceId(existing)!==await review.sourceId(packet.photo)) {
+        throw new RemoteError('保存済みの写真結果と受信内容が一致しません。');
+      }
+      if(!existing)payload.photos.push(packet.photo);
+      payload.remoteSummary.failed=payload.remoteSummary.failed.filter(failure=>failure.photoNumber!==position);
+      const saved={...old,raw:JSON.stringify(payload),result:'写真別結果.json',assets:owner.assets,partial:true};
+      received[position]=part.id;
+      await writeMany([[target,saved],[receipt,received]]);
+      try {await appendResult(job,saved,true);}
+      catch(error){job.deferReview=true;await persist();throw error;}
     }
   }
 
@@ -844,9 +799,11 @@
     if (!originals.length) throw new RemoteError('「写真を追加」で結合JSONに対応する原本写真を選んでください。');
     const result = await pairing(originals,texts);
     if (originals !== photoOrder || texts !== textOrder) throw new RemoteError('選択が変わりました。写真との対応を確認し直してください。');
-    const entries = result.documents.flatMap(({payload}) => payload.photos);
+    if(!result.resolved){el('openSettings').click();throw new RemoteError('設定で写真と結合JSONの対応を確定してください。');}
+    const entries = result.rows.map(row=>row.item);
+    const indices = result.rows.map(row=>row.position);
     const stable = [...entries].sort((a,b) => compareNames(basename(a.filename),basename(b.filename)));
-    const name = 'manual-' + await hex(new TextEncoder().encode(JSON.stringify(stable)));
+    const name = 'manual-' + await hex(new TextEncoder().encode(JSON.stringify([stable,indices,originals.map(file=>[file.name,file.size,file.lastModified])])));
     if (originals !== photoOrder || texts !== textOrder) throw new RemoteError('選択が変わりました。写真との対応を確認し直してください。');
     let offset = 0;
     const pending = result.documents.flatMap(({payload}) => {
@@ -856,9 +813,12 @@
       offset += payload.photos.length + positions.length;
       return positions;
     });
-    const saved = {raw:JSON.stringify({version:1,photos:entries}), result:texts[0].name, manual:true, pending, inputs:texts,
+    const saved = {raw:JSON.stringify({version:1,photos:entries}), result:texts[0].name, manual:true, pending, inputs:texts, indices,
       assets:originals.map(file=>({file,name:file.name}))};
     await useSaved({name},saved);
+    combinedPending=false;
+    renderInputOrder();
+    await saveWork(true);
     startReview();
   }
   async function receive(job, status, files) {
@@ -877,6 +837,17 @@
         throw new RemoteError('受信した結合JSONの形式が不正です。');
       }
       validate(payload, job.assets, job.positions);
+      const previous=saved?.partial ? saved : job.reviewRoot && await read('result:'+job.reviewRoot);
+      if(previous){
+        const current=new Map(payload.photos.map(photo=>[photo.photoNumber,photo]));
+        for(const photo of JSON.parse(previous.raw).photos){
+          if(job.reviewRoot && !job.positions.includes(photo.photoNumber))continue;
+          const final=current.get(photo.photoNumber);
+          if(!final || await review.sourceId(photo)!==await review.sourceId(final)){
+            throw new RemoteError('写真ごとの結果と最終結果が一致しません。');
+          }
+        }
+      }
       saved = {raw, result:status.result, sha256:status.sha256, assets:job.assets};
       await write('result:' + job.name, saved);
     }
@@ -888,8 +859,8 @@
       const combined = job.reviewRoot ? await mergeRetry(job, saved) : saved;
       reviewTarget.outcome = outcome(JSON.parse(combined.raw));
       try {
-        if (reviewTarget.outcome.success && !job.deferReview && job === visibleJob()) {
-          await useSaved(reviewTarget, combined);
+        if (reviewTarget.outcome.success && (activeSource===reviewTarget.name || (!job.deferReview && job === visibleJob()))) {
+          await appendResult(job,combined,false);
         }
       } catch (error) {
         job.deferReview = true;
@@ -907,8 +878,7 @@
     showOutcome(job);
   }
   async function poll() {
-    if (!token || !root || document.hidden || document.body.classList.contains('reviewMode') ||
-        polling || busy) return;
+    if (!token || !root || document.hidden || polling || busy || clearing) return;
     polling = true;
     const job = currentJob();
     try {
@@ -920,12 +890,12 @@
       const offlineAfter = Math.max(75, Math.min(300, Number(connection.interval) || 10) * 3);
       el('remotePC').textContent = Date.now()/1000 - stamp < offlineAfter ? 'PC接続中' : 'PCオフライン';
       el('remoteLastConnection').textContent = stamp ? '最終接続 ' + new Date(stamp*1000).toLocaleString('ja-JP') : '';
-      const pending = jobs.filter(item => item !== job && item.root === root &&
+      const pending = jobs.filter(item => item !== job && !item.discarded && item.root === root &&
         (activePhases.includes(item.phase) || (item.phase === 'complete' &&
           children.some(file => file.id === item.ids?.[0]))));
       for (const item of [job,...pending]) {
-        if (busy || document.body.classList.contains('reviewMode')) break;
-        if (item?.root === root && item.phase !== 'uploading') await pollJob(item,children);
+        if (busy || clearing) break;
+        if (item?.root === root && !item.discarded && item.phase !== 'uploading') await pollJob(item,children);
       }
       if (connection.training === true && Date.now()/1000 - stamp < offlineAfter) {
         await sendConfirmations(children);
@@ -943,6 +913,7 @@
       if (!folder) return;
       const scope=context('progress',job);
       const files = await list(folder.id,scope);
+      if(job.discarded)return;
       const file = files.find(entry => entry.name === 'status.json');
       if (!file) {
         if (job.received) showOutcome(job);
@@ -954,6 +925,12 @@
       job.phase = status.phase;
       await persist();
       if (busy) return;
+      if(status.phase!=='complete' && status.phase!=='error' && status.phase!=='cancelled') {
+        receiving=true;
+        updateSendButton();
+        try {await receiveParts(job,files);} finally {receiving=false;}
+        if(activeSource===reviewJob(job)?.name)review.setStreamPending(true);
+      }
       if (status.phase === 'complete') {
         receiving = true;
         updateSendButton();
@@ -963,6 +940,7 @@
           receiving = false;
         }
       } else if (status.phase === 'error') {
+        if(activeSource===reviewJob(job)?.name)review.setStreamPending(false);
         if (status.error) await logJobError(job,'pc',status.error);
         showFailure(job);
       } else showJob(job,(phases[status.phase] || phases.queued) +
@@ -1001,7 +979,10 @@
         throw new RemoteError('一度に読み込める写真情報は500件までです。');
       }
       inputType = type;
-      textOrder = sorted(files,textMode);
+      combinedPending=type==='combined';
+      textOrder = [...files];
+      confirmedPairs={};
+      await saveWork(true);
       renderInputOrder();
     } catch (error) {
       const message = '読み込みを中止しました。' + error.message;
@@ -1010,23 +991,6 @@
       selecting = false;
       updateSendButton();
     }
-  }
-  function setupOrder(title,list,select,key,apply) {
-    el(title).onclick = () => {
-      const opening = el(list).hidden;
-      el(list).hidden = !opening;
-      el(title).setAttribute('aria-expanded',String(opening));
-    };
-    el(select).onchange = event => {
-      const value = event.target.value;
-      if (orderLocked() || !sortModes.includes(value)) {
-        updateSendButton();
-        return;
-      }
-      apply(value);
-      try { localStorage.setItem('court-review-order-' + key,value); } catch { /* Keep the session preference. */ }
-      renderInputOrder();
-    };
   }
   async function start() {
     db = await database();
@@ -1058,47 +1022,63 @@
     const startCombined = run(() => openCombined(startReview), error => errorText(error, text => {
       el('remotePairStatus').textContent = text;
     }));
-    el('startReview').onclick = () => {
+    el('startReview').onclick = async () => {
       if (busy || receiving || selecting) return;
-      if (inputType === 'combined') return startCombined();
+      if (combinedPending) return startCombined();
+      const job=visibleJob(), owner=reviewJob(job);
+      if(owner && activeSource!==owner.name){
+        const saved=await read('result:'+owner.name);
+        if(saved && JSON.parse(saved.raw).photos.length){
+          try{
+            await useSaved(owner,saved);
+            review.setStreamPending(activePhases.includes(job.phase));
+            await saveWork(true);
+          }catch(error){errorText(error);return;}
+        }
+      }
       startReview();
       updateSendButton();
     };
     el('exitReview').addEventListener('click', updateSendButton);
-    el('photos').addEventListener('change', () => { syncPhotos(); renderInputOrder(); });
+    el('photos').addEventListener('change', () => {
+      syncPhotos(); renderInputOrder(); saveWork(true).catch(workError);
+    });
     el('remoteChooseTexts').onclick = () => el('remoteTexts').click();
     el('remoteTexts').addEventListener('change', () => {
       const files = Array.from(el('remoteTexts').files || []);
       el('remoteTexts').value = '';
       return selectInputs(files);
     });
-    setupOrder('remoteTextsTitle','remoteTextOrder','remoteSortTexts','json',mode => {
-      textMode = mode;
-      textOrder = sorted(textOrder,mode);
-    });
-    setupOrder('remotePhotoTitle','remotePhotoOrder','remoteSortPhotos','photos',mode => {
-      photoMode = mode;
-      photoOrder = sorted(photoOrder,mode);
-    });
     const check = () => poll().catch(error => errorText(error,showDrive));
     setInterval(check, 10000);
     document.addEventListener('visibilitychange', check);
     window.addEventListener('pageshow', check);
+    const workspace=await read('workspace');
+    const inputs=await read('workspaceFiles');
     const saved = lastReview && await read('result:' + lastReview);
-    document.addEventListener('courtcut-review-cleared', () => {
-      if (currentRequest) currentRequest = {...currentRequest,hidden:true};
-      show('');
-      updateSendButton();
-      Promise.all([write('lastReview',null),write('currentRequest',currentRequest)])
-        .catch(error => console.error('照合画面の状態を保存できませんでした。',error));
-    });
-    if (saved && !review.photoFiles().length) {
-      await useSaved({name:lastReview}, saved);
-      if (saved.manual && saved.inputs?.length && !textOrder.length) {
-        inputType = 'combined';
-        textOrder = sorted(saved.inputs,textMode);
+    restoring=true;
+    if(inputs && workspace){
+      textOrder=inputs.texts;inputType=inputs.type;confirmedPairs=inputs.pairs;
+      combinedPending=Boolean(inputs.combinedPending);
+      activeSource=workspace.source;
+      review.restore(workspace.review);
+      review.loadPhotoFiles(inputs.files,true);
+      const owner=jobs.find(job=>job.name===activeSource);
+      const cached=owner && await read('result:'+owner.name);
+      if(cached){
+        await review.loadReviewJSON(new File([cached.raw],cached.result),undefined,true);
+        review.setPendingRemote(outcome(JSON.parse(cached.raw)).failed.map(item=>item.photoNumber));
+        review.setStreamPending(Boolean(jobs.some(job=>(job.reviewRoot||job.name)===owner.name && activePhases.includes(job.phase))));
       }
+    } else if (saved) {
+      await useSaved({name:lastReview}, saved);
+      if(saved.manual&&saved.inputs?.length){inputType='combined';textOrder=[...saved.inputs];}
     }
+    restoring=false;
+    workReady=true;
+    document.addEventListener('courtcut-work-changed',()=>saveWork().catch(workError));
+    document.addEventListener('courtcut-review-cleared',()=>clearWork().catch(workError));
+    await saveWork(true);
     const job = visibleJob();
     if (job?.received) showOutcome(job);
     else if (job?.phase === 'error') showFailure(job);
@@ -1106,6 +1086,31 @@
     else if (currentRequest?.hidden) show('');
     syncPhotos();
     renderInputOrder();
+  }
+
+  async function clearWork(){
+    clearing=true;
+    const source=activeSource;
+    const current=reviewJob(visibleJob());
+    const roots=new Set([source,current?.name].filter(Boolean));
+    const cleared=jobs.filter(job=>roots.has(job.reviewRoot||job.name));
+    for(const job of cleared)job.discarded=true;
+    activeSource=null;
+    currentRequest=null;
+    textOrder=[];inputType='';confirmedPairs={};combinedPending=false;
+    syncPhotos();show('');renderInputOrder();
+    try{
+      await confirmations.catch(()=>{});
+      await workWrites.catch(()=>{});
+      jobs=jobs.filter(job=>!job.discarded);
+      const keys=new Set(['workspace','workspaceFiles','review:manual']);
+      for(const name of [...roots,...cleared.map(job=>job.name)]){
+        for(const prefix of ['result:','parts:','review:']) keys.add(prefix+name);
+      }
+      await writeMany([...Array.from(keys,key=>[key,undefined]),['jobs',jobs],['lastReview',null],['currentRequest',null]]);
+    }finally{
+      clearing=false;updateSendButton();
+    }
   }
   start().catch(errorText);
 })(window.courtCutReview);

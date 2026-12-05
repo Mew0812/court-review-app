@@ -225,31 +225,11 @@ body.reviewMode #remotePanel{display:none}
 body.combinedInput:not(.reviewMode) #workspace,
 body.combinedInput:not(.reviewMode) #nav{display:none!important}
 #remotePanel{margin-top:12px}
-.inputOrder{margin:.8rem 0;overflow-wrap:anywhere}
-.inputOrder h2{font-size:16px;margin:0}
-.inputOrder p{margin:.3rem 0}
-.orderSection{margin:.45rem 0}
-.orderHeading{display:flex;align-items:center;gap:8px;justify-content:space-between}
-.orderHeading button{flex:1;min-width:0;text-align:left;margin:0}
-.orderHeading button::before{content:'▸';display:inline-block;margin-right:.4rem}
-.orderHeading button[aria-expanded=true]::before{content:'▾'}
-.orderHeading select{font:inherit;color:inherit;padding:6px;max-width:46%;border:1px solid #b9c8dc;border-radius:8px}
-.orderItem:disabled{touch-action:auto;cursor:default}
-.orderList{margin:.35rem 0;padding:0 12px 0 0;list-style:none;max-height:18rem;overflow:auto}
-.orderRow{margin:2px 0;border-block:2px solid transparent}
-.orderItem.secondary{
-  display:flex;align-items:center;gap:8px;width:100%;min-height:44px;
-  padding:5px 8px;text-align:left;white-space:normal;overflow-wrap:anywhere;touch-action:none;
-  user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;cursor:grab;
-}
-.orderItem img{width:44px;height:44px;object-fit:cover;border-radius:5px;flex:none;pointer-events:none}
-.orderItem span:last-child{min-width:0;pointer-events:none}
-.orderRow.dragging{opacity:.55}
-.orderRow.insertBefore{border-top-color:#214c88}
-.orderRow.insertAfter{border-bottom-color:#214c88}
 #remotePairRows{margin:.35rem 0;max-height:18rem;overflow:auto;padding-left:1.75rem}
 #remotePairRows li{padding:.35rem 0;border-bottom:1px solid #d9e2ee}
 #remotePairRows li[data-name-conflict]{color:#923510}
+#remotePairing,#remotePairRows select{max-width:100%;overflow-wrap:anywhere}
+#remotePairRows img{display:block;width:84px;height:68px;object-fit:contain;margin-top:4px}
 .mainActionGrid{
   display:grid;grid-template-columns:repeat(2,minmax(0,1fr));
   grid-auto-rows:1fr;gap:8px;
@@ -258,7 +238,6 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
   display:grid;place-items:center;width:100%;min-width:0;min-height:48px;
   padding:8px;text-align:center;white-space:normal;overflow-wrap:anywhere;line-height:1.35;
 }
-.driveConnection{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;align-items:center}
 .pcConnection{margin:0;min-width:0;text-align:right;overflow-wrap:anywhere}
 #remoteLastConnection{display:block}
 #remoteLastConnection:empty{display:none}
@@ -294,49 +273,21 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
 <main id="mainView">
 <section class="card">
   <div class="mainActionGrid" aria-label="主な操作">
+    <button class="secondary" id="remoteConnect" type="button">Google Driveに接続</button>
     <label class="btn secondary" for="photos">写真を追加</label>
-    <button class="secondary" id="remoteChooseTexts" type="button">JSONを読み込む</button>
     <button class="secondary" id="remoteSend" type="button" disabled>PCに処理を依頼</button>
-    <button class="secondary" id="startReview" type="button">確認を開始</button>
+    <button class="secondary" id="startReview" type="button">確認開始</button>
   </div>
   <input id="photos" type="file" accept="image/*" multiple class="hidden">
-  <input id="remoteTexts" type="file" accept=".json,application/json" multiple class="hidden">
-  <section class="inputOrder" aria-label="PCへ送る順番">
-    <div class="orderSection">
-      <div class="orderHeading">
-        <button class="secondary" id="remoteTextsTitle" type="button" aria-expanded="false" aria-controls="remoteTextOrder">JSON（0件）</button>
-        <select id="remoteSortTexts" aria-label="JSONの並び替え">
-          <option value="manual">手動</option><option value="asc">名前（昇順）</option><option value="desc">名前（降順）</option>
-        </select>
-      </div>
-      <ol class="orderList" id="remoteTextOrder" aria-labelledby="remoteTextsTitle" hidden></ol>
-    </div>
-    <p id="remoteTextsNames" class="muted" role="status"></p>
-    <div class="orderSection">
-      <div class="orderHeading">
-        <button class="secondary" id="remotePhotoTitle" type="button" aria-expanded="false" aria-controls="remotePhotoOrder">写真（0枚）</button>
-        <select id="remoteSortPhotos" aria-label="写真の並び替え">
-          <option value="manual">手動</option><option value="asc">名前（昇順）</option><option value="desc">名前（降順）</option>
-        </select>
-      </div>
-      <ol class="orderList" id="remotePhotoOrder" aria-labelledby="remotePhotoTitle" hidden></ol>
-    </div>
-    <p id="remotePairStatus" role="status"></p>
-    <details id="remotePairing" open hidden>
-      <summary>写真とJSONの対応を確認</summary>
-      <ol id="remotePairRows"></ol>
-    </details>
-  </section>
+  <p id="photoCount" class="muted" role="status"></p>
+  <p id="workSaveError" class="muted" role="alert" hidden>作業データを保存できませんでした。端末の空き容量を確認してください。</p>
   <button class="secondary hidden" id="download">結果をCSV保存</button>
 
   <section id="remotePanel" aria-label="PCの遠隔処理">
-    <div class="driveConnection">
-      <button class="secondary" id="remoteConnect" type="button">Google Driveに接続</button>
-      <p class="pcConnection" role="status">
-        <span id="remotePC">PCオフライン</span>
-        <small class="muted" id="remoteLastConnection"></small>
-      </p>
-    </div>
+    <p class="pcConnection" role="status">
+      <span id="remotePC">PCオフライン</span>
+      <small class="muted" id="remoteLastConnection"></small>
+    </p>
     <p id="remoteDriveMessage" role="status" hidden></p>
     <p id="remoteState" role="status"></p>
     <button class="secondary" id="retryFailed" type="button" hidden>失敗した写真を再処理</button>
@@ -376,7 +327,7 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
 
 <section class="card" id="empty">
   <h2>まず写真を追加してください</h2>
-  <p>「写真を追加」で原本を選び、「JSONを読み込む」で対応するJSONを選んでください。</p>
+  <p>原本を追加するとPCに処理を依頼できます。JSONを使う場合は設定から読み込んでください。</p>
 </section>
 
 <div id="originalModal" class="hidden"
@@ -409,6 +360,17 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
     </label>
     <button class="secondary" id="remoteCreate" type="button">専用フォルダを作成</button>
     <p id="settingsDriveState" role="status"></p>
+  </section>
+  <section class="card settingsCard" aria-labelledby="jsonSettingsTitle">
+    <h2 id="jsonSettingsTitle">JSON</h2>
+    <button class="secondary" id="remoteChooseTexts" type="button">JSONを読み込む</button>
+    <input id="remoteTexts" type="file" accept=".json,application/json" multiple class="hidden">
+    <p id="remoteTextsNames" class="muted" role="status"></p>
+    <p id="remotePairStatus" role="status"></p>
+    <details id="remotePairing" open hidden>
+      <summary>写真とJSONの対応を確認</summary>
+      <ol id="remotePairRows"></ol>
+    </details>
   </section>
   <section class="card settingsCard" aria-labelledby="sheetSettingsTitle">
     <h2 id="sheetSettingsTitle">スプレッドシートの設定</h2>
@@ -494,8 +456,12 @@ crops=readSaved(CROPS_KEY,[]);
 moved=readSaved(MOVE_KEY,{});
 sources=readSaved(SOURCE_KEY,{});
 let pendingRemote=readSaved(PENDING_REMOTE_KEY,[]);
+let arrival=[];
+let streamPending=false;
+const workChanged=()=>document.dispatchEvent(new Event('courtcut-work-changed'));
+const writeLegacy=(key,value)=>{try{localStorage.setItem(key,JSON.stringify(value));}catch{ /* IndexedDB stores the working copy. */ }};
 function setPendingRemote(positions){
-  localStorage.setItem(PENDING_REMOTE_KEY,JSON.stringify(positions));
+  writeLegacy(PENDING_REMOTE_KEY,positions);
   pendingRemote=positions;
 }
 
@@ -509,20 +475,18 @@ function toast(s){
   },3300);
 }
 function save(){
-  try{
-    localStorage.setItem(KEY,JSON.stringify(data));
-  }catch(e){
-    toast('保存容量の上限です。CSV保存してください');
-  }
+  writeLegacy(KEY,data);
+  workChanged();
 }
 function saveCrops(){
-  localStorage.setItem(CROPS_KEY,JSON.stringify(crops));
+  writeLegacy(CROPS_KEY,crops);
 }
 function saveMoves(){
-  localStorage.setItem(MOVE_KEY,JSON.stringify(moved));
+  writeLegacy(MOVE_KEY,moved);
+  workChanged();
 }
 function saveSources(){
-  localStorage.setItem(SOURCE_KEY,JSON.stringify(sources));
+  writeLegacy(SOURCE_KEY,sources);
 }
 function ensurePhoto(n){
   while(data.length<=n)data.push({cases:[]});
@@ -583,7 +547,10 @@ function stats(){
 }
 function allItems(){
   const arr=[];
-  data.forEach((p,pi)=>{
+  const order=new Set([...arrival,...data.keys()]);
+  for(const pi of order){
+    const p=data[pi];
+    if(!p)continue;
     p.cases.forEach((c,ci)=>{
       cols.forEach((col,j)=>{
         if(!skipType(c,j)&&(!onlyRecheck||c.status[j]===2)){
@@ -591,11 +558,10 @@ function allItems(){
         }
       });
     });
-  });
+  }
   return arr;
 }
-/* 保存済みの判定を基に、最初の未確認項目を探す。
-   写真は一時データだが、文字・判定・切り抜き座標は端末内に残る。 */
+/* 新しく照合を始める場合に最初の未確認項目を探す。 */
 function firstUnreviewedIndex(){
   const items=allItems();
   const index=items.findIndex(item=>item.c.status[item.j]===0);
@@ -750,6 +716,7 @@ function showCrop(item){
 }
 function render(){
   stats();
+  workChanged();
 
   const items=allItems();
   const hasData=Math.max(photos.length,data.length)>0;
@@ -774,21 +741,22 @@ function render(){
 
   if(cursor===items.length||!items.length){
     const summary=stats();
-    const fullyReviewed=summary.total>0&&summary.done===summary.total;
+    const fullyReviewed=!streamPending&&summary.total>0&&summary.done===summary.total;
     $('workspace').innerHTML=`
       <section class="card singleCard doneMessage">
-        <h2>${fullyReviewed
+        <h2>${streamPending?'次の写真を処理中':fullyReviewed
           ?'すべての項目を確認しました'
           :onlyRecheck?'再チェック対象の確認が終了しました'
           :'すべての項目を表示しました'}</h2>
         <p>確認結果は保存されています。</p>
         <div class="toolbar" style="justify-content:center">
-          ${fullyReviewed
+          ${streamPending?'':fullyReviewed
             ?'<button id="sendSheetHere">スプレッドシートに書き込み</button>'
             :'<button id="restart">最初から確認</button><button class="secondary" id="exportHere">結果をCSV保存</button>'}
         </div>
       </section>`;
 
+    if(streamPending)return;
     if(fullyReviewed){
       $('sendSheetHere').onclick=()=>$('sendSheet').click();
     }else{
@@ -916,11 +884,13 @@ function render(){
 
 /* 写真の読み込み */
 $('photos').onchange=e=>{
-  loadPhotoFiles(Array.from(e.target.files || []));
+  const files=Array.from(e.target.files || []);
+  if(files.length)loadPhotoFiles([...photos.map(photo=>photo.file),...files.filter(file=>
+    !photos.some(photo=>photo.file.name===file.name&&photo.file.size===file.size&&photo.file.lastModified===file.lastModified))],true);
   e.target.value='';
 };
 
-function loadPhotoFiles(files){
+function loadPhotoFiles(files, preserve=false){
   photos.forEach(p=>URL.revokeObjectURL(p.url));
 
   photos=files.map(f=>({
@@ -931,13 +901,13 @@ function loadPhotoFiles(files){
 
   photos.forEach((_,i)=>ensurePhoto(i));
 
-  page=0;
-  resumeFromSaved();
+  if(preserve)render();
+  else {page=0;resumeFromSaved();}
   const remaining=stats().total-stats().done;
   toast(`${files.length}枚の写真を読み込みました。未確認：${remaining}項目`);
 }
 
-async function loadReviewJSON(file, photoIndices){
+async function loadReviewJSON(file, photoIndices, append=false){
   try{
     const raw=await file.text();
     const payload=JSON.parse(raw);
@@ -948,6 +918,10 @@ async function loadReviewJSON(file, photoIndices){
     }
 
     let added=0;
+    const waiting=cursor>=allItems().length;
+    for(const [index,photo] of data.entries()){
+      if(photo.cases.length&&!arrival.includes(index))arrival.push(index);
+    }
 
     for(const [position,item] of payload.photos.entries()){
       let index=photoIndices?.[position] ?? photos.findIndex(
@@ -977,6 +951,7 @@ async function loadReviewJSON(file, photoIndices){
           // 完全に同じJSON。保存済みの文字・判定・切り抜き調整を優先する。
           continue;
         }
+        if(append)throw Error('既に確認中の写真に異なる結果が届きました。');
         if(!confirm(
           `写真 ${index+1} には保存済みの確認結果があります。\n`+
           '別のJSONで上書きすると、その写真の確認結果が消えます。\n'+
@@ -984,6 +959,7 @@ async function loadReviewJSON(file, photoIndices){
         ))continue;
       }
       sources[index]=sourceId;
+      if(!arrival.includes(index))arrival.push(index);
 
       data[index].cases=[];
       crops[index]={cases:[]};
@@ -1028,6 +1004,12 @@ async function loadReviewJSON(file, photoIndices){
     saveMoves();
     saveSources();
 
+    if(append){
+      if(waiting || !document.body.classList.contains('reviewMode'))render();
+      else stats();
+      workChanged();
+      return true;
+    }
     page=0;
     resumeFromSaved();
 
@@ -1061,12 +1043,16 @@ $('rechecks').onclick=()=>{
 };
 $('clear').onclick=()=>{
   if(confirm(
-    'このブラウザに保存した文字と判定を削除しますか？'
+    '現在の原本写真、JSON、文字と判定をこの端末から消去しますか？'
   )){
     data=[];
     crops=[];
     moved={};
     sources={};
+    arrival=[];
+    streamPending=false;
+    photos.forEach(photo=>URL.revokeObjectURL(photo.url));
+    photos=[];
 
     localStorage.removeItem(KEY);
     localStorage.removeItem(CROPS_KEY);
@@ -1127,6 +1113,7 @@ $('download').onclick=()=>{
 
 /* 確認モード */
 $('startReview').onclick=()=>{
+  if(!photos.length){alert('先に原本写真を追加してください');return;}
   const item=document.querySelector(
     '#workspace .singleCrop, #workspace #cropMissing'
   );
@@ -1136,13 +1123,13 @@ $('startReview').onclick=()=>{
     return;
   }
 
-  // 再開時は現在の表示位置ではなく、未確認の最初の項目から開始。
-  resumeFromSaved();
   document.body.classList.add('reviewMode');
+  render();
   window.scrollTo(0,0);
 };
 $('exitReview').onclick=()=>{
   document.body.classList.remove('reviewMode');
+  workChanged();
   window.scrollTo(0,0);
 };
 
@@ -1235,6 +1222,7 @@ function setSheetStatus(message){
 /* スプレッドシート送信：実際のC～G列を照合して未登録の事件のみ追加 */
 $('sendSheet').onclick=async()=>{
   if(sending)return;
+  if(streamPending){alert('次の写真を処理中です。全写真の結果が確定してから送信してください。');return;}
 
   let validation;
   try{
@@ -1338,9 +1326,21 @@ window.courtCutReview = Object.freeze({
       !skipType(newCase(cols.map(col => row[col] ?? '')), index);
   },
   setPendingRemote,
-  snapshot: () => ({data, crops, sources, moved, pendingRemote}),
+  setStreamPending(value) {
+    if(streamPending===value)return;
+    streamPending=value;
+    if(cursor>=allItems().length)render();
+    else workChanged();
+  },
+  snapshot: () => ({data, crops, sources, moved, pendingRemote,arrival,cursor,onlyRecheck,streamPending,
+    reviewing:document.body.classList.contains('reviewMode')}),
   restore(snapshot = {data:[], crops:[], sources:{}, moved:{}}) {
     ({data, crops, sources, moved} = snapshot);
+    arrival=snapshot.arrival || [];
+    cursor=snapshot.cursor || 0;
+    onlyRecheck=Boolean(snapshot.onlyRecheck);
+    streamPending=Boolean(snapshot.streamPending);
+    document.body.classList.toggle('reviewMode',Boolean(snapshot.reviewing));
     setPendingRemote(snapshot.pendingRemote || []);
   },
   saveState() { save(); saveCrops(); saveMoves(); saveSources(); }
@@ -1350,6 +1350,6 @@ render();
 })();
 </script>
 <script src="traffic.js?v=1"></script>
-<script src="remote.js?v=10"></script>
+<script src="remote.js?v=11"></script>
 </body>
 </html>
