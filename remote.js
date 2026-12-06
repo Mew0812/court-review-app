@@ -381,7 +381,7 @@
   async function create(metadata, blob, scope) {
     let path = api, params = {fields}, options = {method:'POST'};
     if (blob) {
-      const boundary = 'courtcut_' + nonce();
+      const boundary = 'docstudio_' + nonce();
       options.headers = {'Content-Type':'multipart/related; boundary=' + boundary};
       options.body = new Blob([
         '--' + boundary + '\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n',
