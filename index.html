@@ -4,7 +4,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>開廷表・画像照合</title>
+<title>DocStudio Review</title>
+<meta name="apple-mobile-web-app-title" content="DocStudio Review">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="apple-touch-icon" href="./icon-180.png">
 
 <style>
 :root{
@@ -267,7 +270,9 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
 </head>
 <body>
 <header class="hidden">
-<h1>開廷表｜画像と文字起こしの照合</h1>
+<h1>DocStudio Review</h1>
+<p id="legacySite" hidden>既存の作業はこの画面で続けられます。新しい作業はこちらから始められます。 <a href="/docstudio-review/">DocStudio Review 新URL</a></p>
+<script>if(location.pathname.startsWith('/court-review-app/'))document.getElementById('legacySite').hidden=false;</script>
 </header>
 
 <main id="mainView">
@@ -1414,6 +1419,6 @@ render();
 })();
 </script>
 <script src="traffic.js?v=1"></script>
-<script src="remote.js?v=14"></script>
+<script src="remote.js?v=15"></script>
 </body>
 </html>

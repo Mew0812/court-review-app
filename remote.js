@@ -2,6 +2,7 @@
 (review => {
   const el = id => document.getElementById(id);
   const folderType = 'application/vnd.google-apps.folder';
+  const transferName = 'DocStudio Transfer';
   const api = 'https://www.googleapis.com/drive/v3';
   const uploads = 'https://www.googleapis.com/upload/drive/v3';
   const fields = 'id,name,parents,mimeType,ownedByMe,shared,size';
@@ -374,7 +375,7 @@
     if (!idPattern.test(id)) throw Error('専用フォルダIDを入力してください。');
     const rootFile = await json(api, '/files/' + id, {fields}, {},scope);
     if (!(rootFile.ownedByMe && !rootFile.shared && rootFile.mimeType === folderType &&
-          rootFile.name === 'CourtCut Remote')) throw Error('本人所有の非共有の専用フォルダを指定してください。');
+          [transferName,'CourtCut Remote'].includes(rootFile.name))) throw Error('本人所有の非共有の専用フォルダを指定してください。');
   }
   const object = value => new Blob([JSON.stringify(value)], {type:'application/json'});
   async function create(metadata, blob, scope) {
@@ -435,7 +436,7 @@
       showDrive('設定済みの専用フォルダを使用できます。');
       return;
     }
-    const folder = await create({name:'CourtCut Remote', mimeType:folderType});
+    const folder = await create({name:transferName, mimeType:folderType});
     root = folder.id;
     el('remoteFolder').value = root;
     await write('config', {client:el('remoteClient').value.trim(), root});
