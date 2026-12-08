@@ -861,7 +861,9 @@ function render(){
     $('workspace').innerHTML=`
       <section class="card singleCard doneMessage">
         <h2>${streamPending?'次の写真を処理中':fullyReviewed
-          ?'すべての項目を確認しました'
+          ?(pendingRemote.length
+            ?`受信済みの項目をすべて確認しました。未処理の写真が${pendingRemote.length}枚あります。`
+            :'すべての項目を確認しました')
           :onlyRecheck?'再チェック対象の確認が終了しました'
           :'すべての項目を表示しました'}</h2>
         <p>確認結果は保存されています。</p>
@@ -1579,6 +1581,6 @@ render();
 })();
 </script>
 <script src="traffic.js?v=1"></script>
-<script src="remote.js?v=18"></script>
+<script src="remote.js?v=19"></script>
 </body>
 </html>

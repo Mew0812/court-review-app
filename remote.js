@@ -670,17 +670,92 @@
     const failures = JSON.parse(saved.raw).remoteSummary?.failed || [];
     if (!failures.length) return;
     const positions = failures.map(failure => failure.photoNumber);
-    const files = positions.map(number => saved.assets[number-1]?.file);
-    if (files.some(file => !file)) throw new RemoteError('端末から失敗した写真を読み出せません。');
     if (original.mode === 'ocr') {
-      await queueFiles(files, [], 'retry:' + original.name + ':' + positions.join(','),
-        {reviewRoot:original.name, positions,mode:'ocr'});
+      if (!token || Date.now() >= expires) await connect();
+      const photos=positions.map(photoNumber=>({
+        photoNumber,sha256:original.uploaded?.[saved.assets[photoNumber-1]?.key]
+      }));
+      if (photos.some(photo=>!/^[a-f0-9]{64}$/.test(photo.sha256 || ''))) {
+        throw new RemoteError('再処理する原本の識別情報を確認できません。');
+      }
+      await checkRoot(original.root,context('control',original));
+      original.pcRetry ||= {attempt:nonce(),photos};
+      await persist();
+      const {attempt}=original.pcRetry;
+      const name='retry-request-'+original.name+'-'+attempt+'.json';
+      if (!(await list(original.root,context('control',original))).some(file=>file.name===name)) {
+        await create({name,parents:[original.root],mimeType:'application/json'},
+          object({version:1,job:original.name,...original.pcRetry}),context('control',original));
+      }
+      showJob(visibleJob(),'失敗した写真の再処理をPCに依頼しました。');
       return;
     }
+    const files = positions.map(number => saved.assets[number-1]?.file);
+    if (files.some(file => !file)) throw new RemoteError('端末から失敗した写真を読み出せません。');
     const transcript = new File([JSON.stringify({version:1, photos:failures.map(failure => failure.transcript)})],
       'retry.json', {type:'application/json'});
     await queueFiles(files, [transcript], 'retry:' + original.name + ':' + positions.join(','),
       {reviewRoot:original.name, positions});
+  }
+  async function restoreTerminal(job) {
+    if (job.reviewRoot) return;
+    const owner=reviewJob(job);
+    const saved=owner && await readResult(owner.name);
+    if (!saved || saved.partial || !saved.sha256) return;
+    const payload=JSON.parse(saved.raw);
+    validate(payload,saved.assets);
+    owner.outcome=outcome(payload);
+    owner.received=true;
+    owner.phase='complete';
+    if (activeSource===owner.name) {
+      review.setPendingRemote(owner.outcome.failed.map(item=>item.photoNumber));
+      review.setStreamPending(false);
+      await saveWork();
+    }
+    await persist();
+    return saved;
+  }
+  async function receivePCRetries(job, children) {
+    if (!job || job.mode!=='ocr') return;
+    const prefix='retry-result-'+job.name+'-';
+    for (const file of children.filter(entry=>entry.name.startsWith(prefix) &&
+      /^[a-f0-9]{32}\.json$/.test(entry.name.slice(prefix.length)))) {
+      const attempt=file.name.slice(prefix.length,-5);
+      const saved=await readResult(job.name);
+      if (!saved || saved.partial || !saved.sha256) continue;
+      const packet=await (await media(file.id,context('result',job))).json();
+      if (packet.version!==1 || packet.job!==job.name || packet.attempt!==attempt ||
+          !Array.isArray(packet.photos) || !packet.photos.length) throw new RemoteError('再処理結果の依頼を確認できません。');
+      const positions=packet.photos.map(photo=>photo.photoNumber);
+      const assets=positions.map(n=>Number.isInteger(n) && saved.assets[n-1]);
+      if (new Set(positions).size!==positions.length || assets.some((asset,i)=>!asset ||
+        !/^[a-f0-9]{64}$/.test(packet.photos[i].sha256 || '') ||
+        job.uploaded?.[asset.key]!==packet.photos[i].sha256)) {
+        throw new RemoteError('再処理結果が送信した原本と一致しません。');
+      }
+      validate(packet.result,assets,positions);
+      const before=JSON.parse(saved.raw);
+      for (const photo of packet.result.photos) {
+        const existing=before.photos.find(item=>item.photoNumber===photo.photoNumber);
+        if (existing && await review.sourceId(existing)!==await review.sourceId(photo)) {
+          throw new RemoteError('保存済みの確認結果と再処理結果が競合しています。');
+        }
+      }
+      const combined=await mergeRetry({reviewRoot:job.name},{raw:JSON.stringify(packet.result)});
+      job.outcome=outcome(JSON.parse(combined.raw));
+      await appendResult(job,combined,false);
+      if (job.pcRetry?.attempt===attempt) delete job.pcRetry;
+      await persist();
+      const scope=context('control',job);
+      const request=children.find(entry=>entry.name==='retry-request-'+job.name+'-'+attempt+'.json');
+      for (const entry of [request,file]) {
+        if (!entry) continue;
+        try { await call(api,'/files/'+entry.id,{}, {method:'DELETE'},scope); }
+        catch(error) { if (error.status!==404) throw error; }
+      }
+      showOutcome(job);
+      await showPhotoProgress(job);
+    }
   }
   async function uploadFiles(job) {
     show((job.mode === 'ocr' ? '写真を送信中' : '送信中') + ' ／ 転送ファイルを準備しています。');
@@ -1212,6 +1287,13 @@
         if (busy || clearing) break;
         if (item?.root === root && !item.discarded && item.phase !== 'uploading') await pollJob(item,children);
       }
+      if (job && !busy && !clearing) {
+        receiving=true;
+        updateSendButton();
+        try { await receivePCRetries(reviewJob(job),children); }
+        catch(error) { await logJobError(job,'retry',error.message); }
+        finally { receiving=false; }
+      }
       if(!activeTraining){
         activeTraining=sendConfirmations(children,connection.training===true && connection.trainingProtocol===2)
           .catch(async error=>{
@@ -1227,8 +1309,10 @@
     try {
       if (job.retryAttempt) { await retryControl(job); return; }
       const folder = children.find(file => file.id === job.ids[0]);
-      if (!folder && job.received) { showOutcome(job); await showPhotoProgress(job); return; }
       if (!folder) {
+        if ((job.received && reviewJob(job)?.outcome) || await restoreTerminal(job)) {
+          showOutcome(job); await showPhotoProgress(job); return;
+        }
         showJob(job,'処理依頼の結果を取得できません。Driveに再接続して受信状況を更新してください。');
         return;
       }
@@ -1457,6 +1541,11 @@
     }
     restoring=false;
     workReady=true;
+    if (visibleJob()) {
+      await restoreTerminal(visibleJob()).catch(workError);
+      showOutcome(visibleJob());
+      await showPhotoProgress(visibleJob()).catch(workError);
+    }
     window.docStudioRepairPhoto=repairPhoto;
     el('openSettings').addEventListener('click',()=>{
       const line=el('imageCoverageDiagnostic');
