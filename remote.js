@@ -111,7 +111,7 @@
   const reviewJob = job => job && jobs.find(item => item.name === (job.reviewRoot || job.name));
   const readResult = async name => {
     const saved=await read('result:'+name);
-    if(saved && !saved.assets)return {...saved,assets:jobs.find(job=>job.name===name)?.assets || []};
+    if(saved && !saved.manual)return {...saved,assets:jobs.find(job=>job.name===name)?.assets || saved.assets || []};
     return saved;
   };
   function cachedResult(saved) {
@@ -200,6 +200,91 @@
   let activeSource=null, restoring=false, workReady=false;
   let trainingConnection=null;
   let clearing=false, workWrites=Promise.resolve();
+  let diagnosticWrites=Promise.resolve();
+
+  async function boundPhoto(index,source,sourceName=activeSource) {
+    const saved=sourceName && await readResult(sourceName);
+    if(!saved || !source)return null;
+    const payload=JSON.parse(saved.raw);
+    const photo=saved.manual ? payload.photos[saved.indices?.indexOf(index)] :
+      payload.photos.find(photo=>photo.photoNumber===index+1);
+    if(!photo || await review.sourceId(photo)!==source)return null;
+    return {saved,photo,job:jobs.find(job=>job.name===sourceName)};
+  }
+
+  function logImageDiagnostic(info) {
+    const sourceName=activeSource;
+    diagnosticWrites=diagnosticWrites.catch(()=>{}).then(async()=>{
+      const {photo}=await boundPhoto(info.photoNumber-1,info.source,sourceName) || {};
+      const imageId=/^phash64-v1:[0-9a-f]{16}$/.test(photo?.imageHash || '') ? photo.imageHash : '';
+      const {photoNumber,present,bytes,coordinates,format,width,height,stage}=info;
+      const record={photoNumber,imageId,present,bytes,coordinates,format,width,height,stage};
+      const previous=await read('imageDiagnostics') || [];
+      const records=previous.filter(item=>item.photoNumber!==photoNumber || item.imageId!==imageId || item.stage!==stage);
+      await write('imageDiagnostics',[...records.slice(-49),record]);
+    });
+    diagnosticWrites.catch(workError);
+  }
+
+  async function requireImageConnection() {
+    if(!token || Date.now()>=expires)await connect();
+    const folder=root, scope=context('heartbeat');
+    await checkRoot(folder,scope);
+    const children=await list(folder,scope);
+    const heartbeat=children.find(file=>file.name==='heartbeat.json');
+    const status=heartbeat ? await (await media(heartbeat.id,scope)).json() : {};
+    if(status.imageRecovery!==true)throw new RemoteError('PCで原本復元・診断の受信機能を確認できません。');
+    return {folder,children,scope};
+  }
+
+  async function repairPhoto(index,source,origin,file) {
+    if(!workReady)throw new RemoteError('端末の作業データを復元中です。');
+    const sourceName=activeSource;
+    const bound=await boundPhoto(index,source,sourceName);
+    const asset=bound?.saved.assets[index];
+    const expected=bound?.job?.uploaded?.[asset?.key];
+    if(!asset || !/^[a-f0-9]{64}$/.test(expected || '')){
+      throw new RemoteError('元の送信時のハッシュが見つからず、原本の一致を確認できません。');
+    }
+    let transfer=[];
+    if(origin==='drive'){
+      const {folder,children,scope}=await requireImageConnection();
+      if(folder!==bound.job.root)throw new RemoteError('現在接続中のフォルダと元の処理依頼のフォルダが一致しません。');
+      const requestName='image-request-'+expected+'.json';
+      const request=children.find(item=>item.name===requestName);
+      const response=children.find(item=>item.name==='image-restore-'+expected+'.bin');
+      if(!response){
+        if(children.some(item=>item.name==='image-unavailable-'+expected+'.json')){
+          throw new RemoteError('PCに対応する原本が残っていません。同じ原本を選び直してください。');
+        }
+        if(!/^[a-f0-9]{64}$/.test(bound.photo.trainingToken || '')){
+          throw new RemoteError('PC保存済み原本との対応を確認できません。同じ原本を選び直してください。');
+        }
+        if(!request)await create({name:requestName,parents:[folder],mimeType:'application/json'},
+          object({version:1,sha256:expected,token:bound.photo.trainingToken}),scope);
+        throw new RemoteError('PCに取得を依頼しました。少し待ってから、もう一度「PCから原本を取得」を押してください。');
+      }
+      file=await (await media(response.id,scope)).blob();
+      transfer=[request,response].filter(Boolean).map(item=>({id:item.id,scope}));
+    }
+    if(!(file instanceof Blob) || file.size!==asset.size || await hex(await file.arrayBuffer())!==expected){
+      throw new RemoteError('原本のサイズまたはハッシュが一致しません。元の原本を選んでください。');
+    }
+    if(activeSource!==sourceName || review.snapshot().sources[index]!==source){
+      throw new RemoteError('確認中の写真が切り替わりました。対象を開き直してください。');
+    }
+    const restored=new File([file],asset.name,{type:asset.file?.type || file.type});
+    asset.file=restored;
+    review.replaceOriginal(index,restored);
+    syncPhotos();
+    await saveWork(true);
+    await persist();
+    for(const {id,scope} of transfer){
+      try{await call(api,'/files/'+id,{}, {method:'DELETE'},scope);}
+      catch(error){if(error.status!==404)throw error;}
+    }
+    return restored;
+  }
 
   function syncPhotos() {
     const files=review.photoFiles();
@@ -1346,6 +1431,7 @@
     document.addEventListener('visibilitychange', check);
     window.addEventListener('pageshow', check);
     window.addEventListener('online', check);
+    window.docStudioImageDiagnostic=logImageDiagnostic;
     const workspace=await read('workspace');
     const inputs=await read('workspaceFiles');
     const saved = lastReview && await readResult(lastReview);
@@ -1371,15 +1457,37 @@
     }
     restoring=false;
     workReady=true;
+    window.docStudioRepairPhoto=repairPhoto;
+    el('openSettings').addEventListener('click',()=>{
+      const line=el('imageCoverageDiagnostic');
+      if(!line || !review.coverage)return;
+      const c=review.coverage();
+      line.textContent='確認対象 '+(c.slots-c.company-c.criminal)+'項目 ／ 規則による除外 '+(c.company+c.criminal)+
+        '項目（会社 '+c.company+'、刑事 '+c.criminal+'） ／ 文字がある欄の座標なし '+c.missing+'項目';
+    });
+    if(el('sendImageDiagnostics'))el('sendImageDiagnostics').onclick=async()=>{
+      const notice=el('imageDiagnosticStatus');
+      try{
+        await diagnosticWrites.catch(()=>{});
+        const saved=await read('imageDiagnostics') || [];
+        const {folder,children,scope}=await requireImageConnection();
+        const blob=object({version:1,items:saved,coverage:review.coverage()});
+        const filename='image-diagnostic-'+await hex(await blob.arrayBuffer())+'.json';
+        if(!children.some(file=>file.name===filename)){
+          await create({name:filename,parents:[folder],mimeType:'application/json'},blob,scope);
+        }
+        notice.textContent='診断情報をPCへの受信待ちにしました。';
+      }catch(error){notice.textContent=error.message;}
+    };
     window.docStudioRecoverOriginal=async(index,source)=>{
-      const saved=activeSource && await readResult(activeSource);
-      if(!saved || !source)return null;
-      const payload=JSON.parse(saved.raw);
-      const photo=saved.manual ? payload.photos[saved.indices?.indexOf(index)] :
-        payload.photos.find(photo=>photo.photoNumber===index+1);
-      if(!photo || await review.sourceId(photo)!==source)return null;
+      const bound=await boundPhoto(index,source);
+      if(!bound)return null;
+      const {saved,job}=bound;
       const originals=saved.assets.map(asset=>asset.file);
-      if(!originals[index] || originals.some(file=>!(file instanceof Blob)||!file.size))return null;
+      const asset=saved.assets[index];
+      const expected=job?.uploaded?.[asset?.key];
+      if(!expected || !originals[index] || originals.some(file=>!(file instanceof Blob)||!file.size) ||
+         await hex(await originals[index].arrayBuffer())!==expected)return null;
       return originals;
     };
     document.addEventListener('courtcut-work-changed',()=>saveWork().catch(workError));
