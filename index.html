@@ -295,6 +295,12 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
     </p>
     <p id="remoteDriveMessage" role="status" hidden></p>
     <p id="remoteState" role="status"></p>
+    <p id="remoteProgress" role="status" hidden></p>
+    <details id="remotePhotoProgress" hidden>
+      <summary>写真ごとの処理状況</summary>
+      <ol id="remotePhotoStates"></ol>
+    </details>
+    <button class="secondary" id="remoteRefresh" type="button" hidden>受信状況を更新</button>
     <button class="secondary" id="retryFailed" type="button" hidden>失敗した写真を再処理</button>
   </section>
 
@@ -630,15 +636,50 @@ function cropPixels(img,box){
     w:cw,h:ch
   };
 }
-function showCrop(item){
+let releaseCropImage=()=>{};
+function showCrop(item, replaceURL=false){
+  releaseCropImage();
   const photo=photos[item.pi];
   const box=crops[item.pi]?.cases?.[item.ci]?.[item.j];
   const canvas=$('singleCrop');
-  if(!photo||!box||!canvas)return;
+  const missing=$('cropMissing'), message=$('cropMessage');
+  if(!box||!canvas)return;
+  const showProblem=text=>{
+    if($('singleCrop')!==canvas)return;
+    canvas.classList.add('hidden');
+    message.textContent=text;
+    missing.classList.remove('hidden');
+    $('retryCrop').hidden=false;
+  };
+  if(!photo){showProblem('端末から原本写真を復元できませんでした。');return;}
+  if(replaceURL || !photo.url){
+    if(photo.url)URL.revokeObjectURL(photo.url);
+    photo.url=URL.createObjectURL(photo.file);
+  }
+  message.textContent='原本から切り抜きを読み込み中…';
+  missing.classList.remove('hidden');
 
   const img=new Image();
+  const slow=setTimeout(()=>{
+    if($('singleCrop')!==canvas || !canvas.classList.contains('hidden'))return;
+    message.textContent='切り抜き画像の読み込みに時間がかかっています。';
+    $('retryCrop').hidden=false;
+  },12000);
+  releaseCropImage=()=>{
+    clearTimeout(slow);
+    img.onload=null;
+    img.onerror=null;
+    img.removeAttribute('src');
+  };
+  img.onerror=()=>{
+    clearTimeout(slow);
+    if($('singleCrop')!==canvas)return;
+    if(!replaceURL){showCrop(item,true);return;}
+    showProblem('原本の画像を読み込めませんでした。');
+  };
 
   img.onload=()=>{
+    clearTimeout(slow);
     if($('singleCrop')!==canvas)return;
 
     const originalBase=cropPixels(img,box);
@@ -657,8 +698,7 @@ function showCrop(item){
     })();
 
     if(!base){
-      $('cropMissing').textContent=
-        '切り抜き座標を確認してください';
+      showProblem('切り抜き座標を確認してください。');
       return;
     }
 
@@ -669,12 +709,16 @@ function showCrop(item){
       offset=[0,0];
     }
 
-    const scale=Math.min(1,1500/base.w);
+    const scale=Math.min(1,1500/base.w,1500/base.h);
     canvas.width=Math.max(1,Math.round(base.w*scale));
     canvas.height=Math.max(1,Math.round(base.h*scale));
     canvas.style.aspectRatio=`${base.w} / ${base.h}`;
 
     const ctx=canvas.getContext('2d');
+    if(!ctx || ctx.isContextLost?.()){
+      showProblem('切り抜き画像を表示できませんでした。');
+      return;
+    }
     const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
 
     function paint(){
@@ -699,9 +743,11 @@ function showCrop(item){
       );
     }
 
-    paint();
+    try{paint();}
+    catch{showProblem('切り抜き画像を描画できませんでした。');return;}
     canvas.classList.remove('hidden');
     $('cropMissing').classList.add('hidden');
+    canvas.addEventListener('contextlost',()=>showProblem('切り抜き画像の表示が中断されました。'),{once:true});
 
     let pointer=null;
 
@@ -745,6 +791,8 @@ function showCrop(item){
   img.src=photo.url;
 }
 function render(){
+  releaseCropImage();
+  releaseCropImage=()=>{};
   stats();
   workChanged();
 
@@ -810,14 +858,16 @@ function render(){
         ${col}列・${names[j]}
       </div>
       <div class="cropLabel">原本の該当範囲</div>
-      ${photo&&box
+      ${box
         ?'<canvas id="singleCrop" class="singleCrop hidden"></canvas>'
         :''}
-      <div id="cropMissing"
-        class="cropMissing ${photo&&box?'hidden':''}">
+      <div id="cropMissing" class="cropMissing">
+        <span id="cropMessage">
         ${!photo
           ?'原本写真が未読み込みです'
-          :'切り抜き位置が未設定です'}
+          :box?'原本から切り抜きを読み込み中…':'切り抜き位置が未設定です'}
+        </span>
+        <button type="button" class="secondary" id="retryCrop" hidden>原本から再読み込み</button>
       </div>
       <label for="singleText"
         style="display:block;margin:16px 0 8px;font-weight:700">
@@ -846,6 +896,24 @@ function render(){
     </section>`;
 
   showCrop(item);
+  $('retryCrop').onclick=async()=>{
+    const button=$('retryCrop');
+    try{
+      if(!photos[pi]){
+        const originals=await window.docStudioRecoverOriginal?.(pi,sources[pi]);
+        if($('retryCrop')!==button)return;
+        if(!originals){$('cropMessage').textContent='保存済みの原本と照合結果の対応を確認できませんでした。';return;}
+        loadPhotoFiles(originals,true);
+        return;
+      }
+      // Replace only the preview element. The editor, cursor and review state stay intact.
+      const canvas=$('singleCrop');
+      canvas.replaceWith(canvas.cloneNode(false));
+      showCrop(item,true);
+    }catch{
+      if($('retryCrop')===button)$('cropMessage').textContent='端末に保存した原本を再読み込みできませんでした。';
+    }
+  };
 
   $('reviewBack').disabled=cursor<=0;
   $('reviewBack').onclick=()=>{
@@ -854,8 +922,10 @@ function render(){
   };
 
   $('openOriginal').onclick=()=>{
-    if(!photo)return;
-    $('originalPhoto').src=photo.url;
+    const original=photos[pi];
+    if(!original)return;
+    original.url ||= URL.createObjectURL(original.file);
+    $('originalPhoto').src=original.url;
     $('originalModal').classList.remove('hidden');
     document.body.classList.add('originalOpen');
   };
@@ -935,13 +1005,9 @@ $('photos').onchange=e=>{
 };
 
 function loadPhotoFiles(files, preserve=false){
-  photos.forEach(p=>URL.revokeObjectURL(p.url));
-
-  photos=files.map(f=>({
-    name:f.name,
-    file:f,
-    url:URL.createObjectURL(f)
-  }));
+  const previous=photos;
+  photos=files.map((file,index)=>previous[index]?.file===file ? previous[index] : {name:file.name,file,url:null});
+  previous.forEach(p=>{if(p && !photos.includes(p) && p.url)URL.revokeObjectURL(p.url);});
 
   photos.forEach((_,i)=>ensurePhoto(i));
 
@@ -993,6 +1059,13 @@ async function loadReviewJSON(file, photoIndices, append=false){
       if(data[index].cases.length){
         if(sources[index]===sourceId){
           // 完全に同じJSON。保存済みの文字・判定・切り抜き調整を優先する。
+          const record=crops[index] ??= {cases:[]};
+          for(const [row,entry] of item.cases.entries()){
+            const boxes=record.cases[row] ??= [];
+            for(const [field,col] of cols.entries()){
+              if(boxes[field]==null && entry.crops?.[col]!=null)boxes[field]=entry.crops[col];
+            }
+          }
           continue;
         }
         if(append)throw Error('既に確認中の写真に異なる結果が届きました。');
@@ -1355,7 +1428,7 @@ function reviewSourceId(item) {
 
 window.courtCutReview = Object.freeze({
   photoFiles: () => photos.map(photo => photo.file),
-  photoPreviews: () => new Map(photos.map(photo => [photo.file, photo.url])),
+  photoPreviews: () => new Map(photos.map(photo => [photo.file, photo.url ||= URL.createObjectURL(photo.file)])),
   sourceId: reviewSourceId,
   loadPhotoFiles,
   loadReviewJSON,
@@ -1419,6 +1492,6 @@ render();
 })();
 </script>
 <script src="traffic.js?v=1"></script>
-<script src="remote.js?v=16"></script>
+<script src="remote.js?v=17"></script>
 </body>
 </html>

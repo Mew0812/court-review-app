@@ -5,7 +5,7 @@
   const transferName = 'DocStudio Transfer';
   const api = 'https://www.googleapis.com/drive/v3';
   const uploads = 'https://www.googleapis.com/upload/drive/v3';
-  const fields = 'id,name,parents,mimeType,ownedByMe,shared,size';
+  const fields = 'id,name,parents,mimeType,ownedByMe,shared,size,modifiedTime';
   const scope = 'https://www.googleapis.com/auth/drive.file';
   const idPattern = /^[\w-]{10,160}$/;
   const phases = {
@@ -17,7 +17,7 @@
     complete:'処理完了', error:'エラー', cancelled:'キャンセル済み'
   };
   const activePhases = ['queued', 'matching', 'detecting', 'dictionary', 'transcribing', 'combining'];
-  let token, expires = 0, busy = false, activePoll, receiving = false, db, root = '';
+  let token, expires = 0, busy = false, activePoll, activeTraining, receiving = false, db, root = '';
   let jobs = [];
   let currentRequest = null;
   let gis;
@@ -109,11 +109,77 @@
   const currentJob = () => jobs.find(job => job.name === currentRequest?.name);
   const visibleJob = () => currentRequest?.hidden ? undefined : currentJob();
   const reviewJob = job => job && jobs.find(item => item.name === (job.reviewRoot || job.name));
+  const readResult = async name => {
+    const saved=await read('result:'+name);
+    if(saved && !saved.assets)return {...saved,assets:jobs.find(job=>job.name===name)?.assets || []};
+    return saved;
+  };
+  function cachedResult(saved) {
+    if(saved.manual)return saved;
+    const {assets,...result}=saved;
+    return result;
+  }
+  const photoPositions = job => job.positions || job.assets.map((_,i)=>i+1);
   const nonce = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
   const hex = async buffer => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', buffer)),
     n => n.toString(16).padStart(2, '0')).join('');
   const show = text => { el('remoteState').textContent = text; };
   const showJob = (job,text) => { if (job === visibleJob()) show(text); };
+  async function showPhotoProgress(job, status={}, files=[], updated) {
+    if(job!==visibleJob() || !el('remoteProgress'))return;
+    const owner=reviewJob(job);
+    if(!owner)return;
+    const durable=await readResult(owner.name);
+    if(job!==visibleJob())return;
+    const payload=durable ? JSON.parse(durable.raw) : {};
+    const received=new Set((payload.photos || []).map(photo=>photo.photoNumber));
+    const errors=new Set((payload.remoteSummary?.failed || []).map(photo=>photo.photoNumber));
+    const positions=photoPositions(job);
+    const returned=new Set(positions.filter((number,index)=>files.some(item=>
+      item.name===`part-${number}.json` && item.id===job.partIds?.[index])));
+    const settled=status.phase==='complete' || (!status.phase && job.phase==='complete');
+    const processed=new Set([...received,...errors,...returned]);
+    const done=settled ? positions.length : Number.isInteger(status.done) ? status.done : 0;
+    const retrying=new Set(job.reviewRoot && !job.received ? positions : []);
+    for(const p of retrying){if(!returned.has(p))processed.delete(p);}
+    positions.slice(0,done).forEach(p=>processed.add(p));
+    const progress=el('remoteProgress');
+    const total=owner.assets.length;
+    const errorLabel=settled?'エラー':'エラー（判明分）';
+    progress.textContent='送信 '+total+'枚 ／ PC処理済み '+processed.size+'枚 ／ iPhone受信 '+received.size+
+      '枚 ／ 未完了 '+(total-processed.size)+'枚 ／ '+errorLabel+' '+[...errors].filter(p=>!retrying.has(p)).length+'枚';
+    if(updated){
+      const stamp=new Date(updated);
+      if(Number.isFinite(stamp.getTime())){
+        progress.textContent+=' ／ 結果更新 '+stamp.toLocaleTimeString('ja-JP');
+        if(activePhases.includes(job.phase) && Date.now()-stamp.getTime()>180000){
+          progress.textContent+='（結果の更新待ち）';
+        }
+      }
+    }
+    progress.hidden=false;
+    el('remoteRefresh').hidden=false;
+    const details=el('remotePhotoProgress');
+    if(details.dataset.job!==owner.name){details.open=false;details.dataset.job=owner.name;}
+    details.hidden=false;
+    el('remotePhotoStates').replaceChildren(...owner.assets.map((asset,index)=>{
+      const p=index+1;
+      const li=document.createElement('li');
+      const state=received.has(p)?'iPhone受信済み':errors.has(p)&&!retrying.has(p)?'処理失敗':
+        returned.has(p)?'Drive返送済み':
+        processed.has(p)?'PC処理済み・結果待ち':
+        ['transcribing','detecting'].includes(status.phase)&&positions[done]===p?'PCで処理中':'処理待ち';
+      li.textContent=p+'枚目　'+asset.name+' ／ '+state;
+      return li;
+    }));
+  }
+  function hidePhotoProgress(){
+    if(!el('remoteProgress'))return;
+    el('remoteProgress').hidden=true;
+    el('remotePhotoProgress').hidden=true;
+    el('remotePhotoProgress').open=false;
+    el('remoteRefresh').hidden=true;
+  }
   const showDrive = text => {
     el('settingsDriveState').textContent = text;
     const feedback = el('remoteDriveMessage');
@@ -514,7 +580,7 @@
   }
   async function retryFailed() {
     const original = reviewJob(visibleJob());
-    const saved = original && await read('result:' + original.name);
+    const saved = original && await readResult(original.name);
     if (!saved) throw new RemoteError('端末に再処理用の写真と文字起こしがありません。');
     const failures = JSON.parse(saved.raw).remoteSummary?.failed || [];
     if (!failures.length) return;
@@ -629,7 +695,7 @@
   }
   async function mergeRetry(job, saved) {
     const key = 'result:' + job.reviewRoot;
-    const original = await read(key);
+    const original = await readResult(job.reviewRoot);
     if (!original) throw new RemoteError('再処理結果の反映に必要な元の依頼が端末にありません。');
     const payload = JSON.parse(original.raw);
     const retried = JSON.parse(saved.raw);
@@ -647,7 +713,7 @@
     payload.remoteSummary.failed = [...failures.values()].sort((a,b) => a.photoNumber-b.photoNumber);
     validate(payload, original.assets);
     const combined = {...original, raw:JSON.stringify(payload)};
-    await write(key, combined);
+    await write(key, cachedResult(combined));
     return combined;
   }
   async function useSaved(job, saved) {
@@ -656,7 +722,8 @@
     const snapshot = review.snapshot();
     const payload = JSON.parse(saved.raw);
     const originals = saved.assets.map(asset => asset.file);
-    const indices = saved.manual ? saved.indices || combinedIndices(payload.photos,originals) : undefined;
+    const indices = saved.manual ? saved.indices || combinedIndices(payload.photos,originals) :
+      payload.photos.map(photo=>photo.photoNumber-1);
     let state = snapshot;
     if (previous !== job.name) {
       const hasCases = snapshot.data.some(photo => photo.cases.length);
@@ -698,14 +765,16 @@
     await saveWork(true);
   }
 
-  async function appendResult(job, saved, waiting) {
+  async function appendResult(job, saved, waiting, photo) {
     const owner=reviewJob(job);
     if (!owner || owner.discarded) return;
     if (activeSource!==owner.name) {
       if (job !== visibleJob() || job.deferReview || document.body.classList.contains('reviewMode')) return;
       await useSaved(owner,saved);
     } else {
-      const loaded=await review.loadReviewJSON(new File([saved.raw],saved.result,{type:'application/json'}),undefined,true);
+      const payload=photo ? {version:1,photos:[photo]} : JSON.parse(saved.raw);
+      const loaded=await review.loadReviewJSON(new File([photo?JSON.stringify(payload):saved.raw],saved.result,
+        {type:'application/json'}),payload.photos.map(photo=>photo.photoNumber-1),true);
       if(!loaded)throw new RemoteError('写真の確認項目を追加できませんでした。');
       review.setPendingRemote(outcome(JSON.parse(saved.raw)).failed.map(item=>item.photoNumber));
     }
@@ -738,8 +807,8 @@
       payload.remoteSummary.failed=payload.remoteSummary.failed.filter(failure=>failure.photoNumber!==position);
       const saved={...old,raw:JSON.stringify(payload),result:'写真別結果.json',assets:owner.assets,partial:true};
       received[position]=part.id;
-      await writeMany([[target,saved],[receipt,received]]);
-      try {await appendResult(job,saved,true);}
+      await writeMany([[target,cachedResult(saved)],[receipt,received]]);
+      try {await appendResult(job,saved,true,packet.photo);}
       catch(error){job.deferReview=true;await persist();throw error;}
     }
   }
@@ -965,7 +1034,7 @@
     startReview();
   }
   async function receive(job, status, files) {
-    let saved = await read('result:' + job.name);
+    let saved = await readResult(job.name);
     if (!saved || saved.sha256 !== status.sha256) {
       showJob(job,'結果を受信中');
       const result = files.find(file => file.name === status.result);
@@ -992,7 +1061,7 @@
         }
       }
       saved = {raw, result:status.result, sha256:status.sha256, assets:job.assets};
-      await write('result:' + job.name, saved);
+      await write('result:' + job.name, cachedResult(saved));
     }
     if (!job.received) {
       for (const {photoNumber,reason} of outcome(JSON.parse(saved.raw)).failed) {
@@ -1021,7 +1090,11 @@
     showOutcome(job);
   }
   async function poll(followUp=false) {
-    if (!token || !root || document.hidden || busy || clearing) return;
+    if(!workReady || !root || document.hidden || busy || clearing)return;
+    if(!token || Date.now()>=expires){
+      el('remotePC').textContent='Drive再接続待ち';
+      return;
+    }
     if (activePoll) {
       if (followUp) {
         await activePoll.catch(()=>{});
@@ -1047,18 +1120,19 @@
       const trainingFolder=root;
       const trainingState={root:trainingFolder,enabled:typeof connection.training==='boolean'?connection.training:null,
         protocol:connection.trainingProtocol};
-      try { await sendConfirmations(children,connection.training===true && connection.trainingProtocol===2); }
-      catch(error) {
-        await trainingUpdate(()=>updateTrainingHistory(trainingFolder,{errors:1}));
-        el('trainingMessage').textContent=error.message || '学習データの送受信に失敗しました。';
-      }
-      await trainingStatus(trainingState);
       const pending = jobs.filter(item => item !== job && !item.discarded && item.root === root &&
         (activePhases.includes(item.phase) || (item.phase === 'complete' &&
           children.some(file => file.id === item.ids?.[0]))));
       for (const item of [job,...pending]) {
         if (busy || clearing) break;
         if (item?.root === root && !item.discarded && item.phase !== 'uploading') await pollJob(item,children);
+      }
+      if(!activeTraining){
+        activeTraining=sendConfirmations(children,connection.training===true && connection.trainingProtocol===2)
+          .catch(async error=>{
+            await trainingUpdate(()=>updateTrainingHistory(trainingFolder,{errors:1}));
+            el('trainingMessage').textContent=error.message || '学習データの送受信に失敗しました。';
+          }).then(()=>trainingStatus(trainingState)).catch(workError).finally(()=>{activeTraining=null;});
       }
     } finally {
       updateSendButton();
@@ -1068,8 +1142,11 @@
     try {
       if (job.retryAttempt) { await retryControl(job); return; }
       const folder = children.find(file => file.id === job.ids[0]);
-      if (!folder && job.received) { showOutcome(job); return; }
-      if (!folder) return;
+      if (!folder && job.received) { showOutcome(job); await showPhotoProgress(job); return; }
+      if (!folder) {
+        showJob(job,'処理依頼の結果を取得できません。Driveに再接続して受信状況を更新してください。');
+        return;
+      }
       const scope=context('progress',job);
       const files = await list(folder.id,scope);
       if(job.discarded)return;
@@ -1077,13 +1154,25 @@
       if (!file) {
         if (job.received) showOutcome(job);
         else if (job.phase === 'queued') showJob(job,phases.queued);
+        await showPhotoProgress(job).catch(workError);
         return;
       }
       const status = await (await media(file.id,scope)).json();
       if (status.attempt !== job.attempt || busy) return;
-      job.phase = status.phase;
-      await persist();
+      if (job.received && status.phase!=='complete') {
+        showOutcome(job);
+        await showPhotoProgress(job).catch(workError);
+        return;
+      }
+      if (job.phase!==status.phase) {
+        job.phase = status.phase;
+        await persist();
+      }
       if (busy) return;
+      if (status.phase!=='complete') showJob(job,(phases[status.phase] || phases.queued) +
+        (['detecting','transcribing'].includes(status.phase) && status.total ?
+          '（' + status.done + ' / ' + status.total + '枚処理済み）' : ''));
+      await showPhotoProgress(job,status,files,file.modifiedTime).catch(workError);
       if(status.phase!=='complete' && status.phase!=='error' && status.phase!=='cancelled') {
         receiving=true;
         updateSendButton();
@@ -1102,12 +1191,12 @@
         if(activeSource===reviewJob(job)?.name)review.setStreamPending(false);
         if (status.error) await logJobError(job,'pc',status.error);
         showFailure(job);
-      } else showJob(job,(phases[status.phase] || phases.queued) +
-        (['detecting','transcribing'].includes(status.phase) && status.total ? '（' + status.done + '／' + status.total + '枚）' : ''));
+      }
+      await showPhotoProgress(job,status,files,file.modifiedTime).catch(workError);
     } catch (error) {
-      await logJobError(job,'receive',error.message);
+      await logJobError(job,'receive',error.message).catch(workError);
       if (job.received) showOutcome(job);
-      else showJob(job,phases.error);
+      else if(job===visibleJob())errorText(error,text=>show('結果の受信を再試行します。\n'+text));
     }
   }
   function errorText(error, showMessage = show) {
@@ -1161,6 +1250,7 @@
         await queueReviewSnapshot();
         if (!token) await connect();
         await poll(true);
+        await activeTraining;
         await trainingStatus();
       } catch(error) { el('trainingMessage').textContent=error.message; }
     };
@@ -1211,7 +1301,12 @@
       (activePhases.includes(job.phase) || (lastReview && (job.reviewRoot || job.name) === lastReview)));
     currentRequest = previous || (migrated && {name:migrated.name,hidden:false}) || null;
     const showDriveError = error => errorText(error, showDrive);
-    el('remoteConnect').onclick = run(connect, showDriveError);
+    const refreshResult=async()=>{
+      if(!token || Date.now()>=expires)await connect();
+      await poll(true);
+    };
+    if(el('remoteRefresh'))el('remoteRefresh').onclick=run(refreshResult,error=>errorText(error,show));
+    el('remoteConnect').onclick = run(async()=>{await connect(); await poll(true);}, showDriveError);
     el('remoteCreate').onclick = run(ensureFolder, showDriveError);
     el('remoteSend').onclick = run(submit);
     el('retryFailed').onclick = run(retryFailed);
@@ -1224,7 +1319,7 @@
       if (combinedPending) return startCombined();
       const job=visibleJob(), owner=reviewJob(job);
       if(owner && activeSource!==owner.name){
-        const saved=await read('result:'+owner.name);
+        const saved=await readResult(owner.name);
         if(saved && JSON.parse(saved.raw).photos.length){
           try{
             await useSaved(owner,saved);
@@ -1253,7 +1348,7 @@
     window.addEventListener('online', check);
     const workspace=await read('workspace');
     const inputs=await read('workspaceFiles');
-    const saved = lastReview && await read('result:' + lastReview);
+    const saved = lastReview && await readResult(lastReview);
     restoring=true;
     if(inputs && workspace){
       textOrder=inputs.texts;inputType=inputs.type;confirmedPairs=inputs.pairs;
@@ -1262,10 +1357,12 @@
       review.restore(workspace.review);
       review.loadPhotoFiles(inputs.files,true);
       const owner=jobs.find(job=>job.name===activeSource);
-      const cached=owner && await read('result:'+owner.name);
+      const cached=owner && await readResult(owner.name);
       if(cached){
-        await review.loadReviewJSON(new File([cached.raw],cached.result),undefined,true);
-        review.setPendingRemote(outcome(JSON.parse(cached.raw)).failed.map(item=>item.photoNumber));
+        const payload=JSON.parse(cached.raw);
+        const indices=cached.manual?cached.indices:payload.photos.map(photo=>photo.photoNumber-1);
+        await review.loadReviewJSON(new File([cached.raw],cached.result),indices,true);
+        review.setPendingRemote(outcome(payload).failed.map(item=>item.photoNumber));
         review.setStreamPending(Boolean(jobs.some(job=>(job.reviewRoot||job.name)===owner.name && activePhases.includes(job.phase))));
       }
     } else if (saved) {
@@ -1274,11 +1371,23 @@
     }
     restoring=false;
     workReady=true;
+    window.docStudioRecoverOriginal=async(index,source)=>{
+      const saved=activeSource && await readResult(activeSource);
+      if(!saved || !source)return null;
+      const payload=JSON.parse(saved.raw);
+      const photo=saved.manual ? payload.photos[saved.indices?.indexOf(index)] :
+        payload.photos.find(photo=>photo.photoNumber===index+1);
+      if(!photo || await review.sourceId(photo)!==source)return null;
+      const originals=saved.assets.map(asset=>asset.file);
+      if(!originals[index] || originals.some(file=>!(file instanceof Blob)||!file.size))return null;
+      return originals;
+    };
     document.addEventListener('courtcut-work-changed',()=>saveWork().catch(workError));
     document.addEventListener('courtcut-review-cleared',()=>clearWork().catch(workError));
     await saveWork(true);
     await queueReviewSnapshot().catch(error=>errorText(error,showDrive));
     const job = visibleJob();
+    if(job && job.phase!=='uploading')await showPhotoProgress(job);
     if (job?.received) showOutcome(job);
     else if (job?.phase === 'error') showFailure(job);
     else if (job) showJob(job,job.uploadError ? phases.error : phases[job.phase] || phases.queued);
@@ -1297,7 +1406,7 @@
     activeSource=null;
     currentRequest=null;
     textOrder=[];inputType='';confirmedPairs={};combinedPending=false;
-    syncPhotos();show('');renderInputOrder();
+    syncPhotos();show('');hidePhotoProgress();renderInputOrder();
     try{
       await confirmations.catch(()=>{});
       await workWrites.catch(()=>{});
