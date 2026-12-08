@@ -1166,6 +1166,16 @@
       await trainingUpdate(()=>updateTrainingHistory(folder,{lastSentAt:batch.sentAt}));
     }
   }
+  async function checkCombinedOriginals(entries, originals, indices) {
+    for (const [i,entry] of entries.entries()) {
+      if (entry.originalSHA256 === undefined) continue;
+      if (!/^[a-f0-9]{64}$/.test(entry.originalSHA256) ||
+          await hex(await originals[indices[i]].arrayBuffer()) !== entry.originalSHA256) {
+        throw new RemoteError('結合JSONと原本写真のハッシュが一致しません。元の写真を選び直してください。');
+      }
+    }
+  }
+
   async function openCombined(startReview) {
     const originals = photoOrder, texts = textOrder;
     if (!originals.length) throw new RemoteError('「写真を追加」で結合JSONに対応する原本写真を選んでください。');
@@ -1174,6 +1184,7 @@
     if(!result.resolved){el('openSettings').click();throw new RemoteError('設定で写真と結合JSONの対応を確定してください。');}
     const entries = result.rows.map(row=>row.item);
     const indices = result.rows.map(row=>row.position);
+    await checkCombinedOriginals(entries,originals,indices);
     const stable = [...entries].sort((a,b) => compareNames(basename(a.filename),basename(b.filename)));
     const name = 'manual-' + await hex(new TextEncoder().encode(JSON.stringify([stable,indices,originals.map(file=>[file.name,file.size,file.lastModified])])));
     if (originals !== photoOrder || texts !== textOrder) throw new RemoteError('選択が変わりました。写真との対応を確認し直してください。');
