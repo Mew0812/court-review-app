@@ -780,7 +780,7 @@ function showCrop(item, replaceURL=false){
       const changed=offset[0]!==pointer.ox||offset[1]!==pointer.oy;
       moved[key]=offset;
       try{saveMoves();}catch(err){}
-      if(changed)canvas.dispatchEvent(new Event('courtcut-preview-moved'));
+      if(changed)canvas.dispatchEvent(new Event('courtcut-preview-moved',{bubbles:true}));
       pointer=null;
     };
 
@@ -941,7 +941,7 @@ function render(){
         !canvas||canvas.classList.contains('hidden')?'preview_unavailable':null
     }}));
   }
-  $('singleCrop')?.addEventListener('courtcut-preview-moved',()=>{
+  $('singleCrop')?.closest('.singleCard').addEventListener('courtcut-preview-moved',()=>{
     if(c.status[j]!==0){
       c.status[j]=0;
       c.reviewTimes ??= [];
