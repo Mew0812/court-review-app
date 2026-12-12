@@ -597,10 +597,11 @@ function resumeFromSaved(){
 function moveId(item){
   return `${item.pi}:${item.ci}:${item.j}`;
 }
-function adjustedTrainingCrop(box,offset){
+function adjustedTrainingCrop(box,offset,exact=false){
   if(!Array.isArray(box)||box.length!==4||!offset?.some(value=>value!==0))return null;
   const [x,y,w,h]=box;
-  const top=Math.max(0,y-.10*h),height=Math.min(1,y+1.10*h)-top;
+  const margin=exact?0:.10*h;
+  const top=Math.max(0,y-margin),height=Math.min(1,y+h+margin)-top;
   return [Math.max(0,Math.min(1-w,x+offset[0])),
     Math.max(0,Math.min(1-height,top+offset[1])),w,height];
 }
@@ -640,10 +641,11 @@ function reviewPreview(original) {
   }
   return previewJPEG;
 }
-function showCrop(item, replaceURL=false){
+function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
   releaseCropImage();
   const photo=photos[item.pi];
-  const box=crops[item.pi]?.cases?.[item.ci]?.[item.j];
+  const box=context?item.c.reviewContext:
+    item.c.manualCrops?.[item.j] || crops[item.pi]?.cases?.[item.ci]?.[item.j];
   const canvas=$('singleCrop');
   $('cropTools').hidden=true;
   const missing=$('cropMissing'), message=$('cropMessage');
@@ -702,7 +704,7 @@ function showCrop(item, replaceURL=false){
 
     const originalBase=cropPixels(img,box);
     const base=originalBase&&(()=>{
-      const extra=originalBase.h*.10;
+      const extra=(context||item.c.reviewContext||item.c.manualCrops?.[item.j])?0:originalBase.h*.10;
       const top=Math.max(0,originalBase.y-extra);
       const bottom=Math.min(
         img.naturalHeight,
@@ -721,7 +723,7 @@ function showCrop(item, replaceURL=false){
     }
 
     const key=moveId(item);
-    let offset=moved[key]||[0,0];
+    let offset=context?[0,0]:moved[key]||[0,0];
 
     if(!Array.isArray(offset)||offset.length!==2){
       offset=[0,0];
@@ -777,19 +779,43 @@ function showCrop(item, replaceURL=false){
     canvas.addEventListener('contextlost',()=>showProblem('切り抜き画像の表示が中断されました。','canvas'),{once:true});
 
     const edit=$('editCrop');
-    $('cropTools').hidden=false;
+    $('cropTools').hidden=context;
     const pointers=new Map();
-    let gesture, tap, tapStart, editing=false;
+    let gesture, tap, tapStart, editing=editOnLoad&&!context;
+    function updateCropTools(){
+      edit.setAttribute('aria-pressed',String(editing));
+      edit.textContent=editing?'切り抜き位置の修正を終了':'切り抜き位置を修正';
+      $('enlargeCrop').disabled=!editing;
+      $('shrinkCrop').disabled=!editing;
+    }
+    updateCropTools();
 
     edit.onclick=()=>{
       if(pointers.size)return;
       editing=!editing;
       view=initialView();
       tap=null;
-      edit.setAttribute('aria-pressed',String(editing));
-      edit.textContent=editing?'切り抜き位置の修正を終了':'切り抜き位置を修正';
+      updateCropTools();
       paint();
     };
+    for(const [name,factor] of [['enlargeCrop',1.18],['shrinkCrop',1/1.18]]){
+      $(name).onclick=()=>{
+        if(!editing||pointers.size)return;
+        const cr=[(base.x+offset[0]*width)/width,(base.y+offset[1]*height)/height,base.w/width,base.h/height];
+        const w=clamp(cr[2]*factor,Math.min(1,10/width),1);
+        const h=clamp(cr[3]*factor,Math.min(1,10/height),1);
+        item.c.manualCrops ??= [];
+        item.c.manualCrops[item.j]=[clamp(cr[0]+(cr[2]-w)/2,0,1-w),clamp(cr[1]+(cr[3]-h)/2,0,1-h),w,h];
+        delete moved[key];
+        saveMoves();
+        save();
+        canvas.dispatchEvent(new Event('courtcut-preview-moved',{bubbles:true}));
+        if($('singleCrop')===canvas){
+          canvas.replaceWith(canvas.cloneNode(false));
+          showCrop(item,true,false,true);
+        }
+      };
+    }
 
     function focus(){
       const [a,b]=pointers.values();
@@ -931,6 +957,7 @@ function render(){
 
   const photo=photos[pi];
   const box=crops[pi]?.cases?.[ci]?.[j];
+  let context=Boolean(c.reviewContext && !box);
 
   $('workspace').innerHTML=`
     <section class="card singleCard">
@@ -939,12 +966,16 @@ function render(){
         ${col}列・${names[j]}
       </div>
       <div class="cropLabel" id="cropLabel">${col}列 / ${j<3?names[j]:j===3?'上段当事者':'下段当事者'}</div>
-      ${box
+      ${box||c.reviewContext
         ?'<canvas id="singleCrop" class="singleCrop hidden" aria-labelledby="cropLabel"></canvas>'
         :''}
       <div class="cropTools" id="cropTools" hidden>
         <button type="button" class="secondary" id="editCrop" aria-pressed="false">切り抜き位置を修正</button>
+        <button type="button" class="secondary" id="enlargeCrop">枠を広げる</button>
+        <button type="button" class="secondary" id="shrinkCrop">枠を狭める</button>
       </div>
+      ${c.reviewContext&&box?'<button type="button" class="secondary" id="toggleReviewContext" aria-pressed="false">事件行全体を見る</button>':''}
+      ${c.regionReview?.includes(col)?'<p class="muted">切り抜き範囲の確認が必要です。事件行全体や原本で文字を確認できます。</p>':''}
       <div id="cropMissing" class="cropMissing">
         <span id="cropMessage">
         ${!photo
@@ -982,7 +1013,16 @@ function render(){
       </div>
     </section>`;
 
-  showCrop(item);
+  showCrop(item,false,context);
+  const toggle=$('toggleReviewContext');
+  if(toggle)toggle.onclick=()=>{
+    context=!context;
+    toggle.setAttribute('aria-pressed',String(context));
+    toggle.textContent=context?'項目の範囲に戻る':'事件行全体を見る';
+    const canvas=$('singleCrop');
+    canvas.replaceWith(canvas.cloneNode(false));
+    showCrop(item,true,context);
+  };
   $('retryCrop').onclick=async()=>{
     const button=$('retryCrop');
     try{
@@ -996,7 +1036,7 @@ function render(){
       // Replace only the preview element. The editor, cursor and review state stay intact.
       const canvas=$('singleCrop');
       canvas.replaceWith(canvas.cloneNode(false));
-      showCrop(item,true);
+      showCrop(item,true,context);
     }catch{
       if($('retryCrop')===button)$('cropMessage').textContent='端末に保存した原本を再読み込みできませんでした。';
     }
@@ -1043,11 +1083,13 @@ function render(){
   function reportConfirmation(status){
     const offset=moved[moveId(item)];
     const canvas=$('singleCrop');
+    const adjusted=c.manualCrops?.[j]||box;
     document.dispatchEvent(new CustomEvent('courtcut-review-field',{detail:{
       photo:pi,row:ci,field:col,source:sources[pi],text:c.values[j],crop:box,
       observedAt:status!==0 ? c.reviewTimes?.[j] || Date.now() : Date.now(),
-      status, skipped:Boolean(skipType(c,j)),previewCrop:adjustedTrainingCrop(box,offset),
-      issue:!box?'no_region':(offset||[]).some(value=>value!==0)?'crop_moved':
+      status, skipped:Boolean(skipType(c,j)),previewCrop:adjustedTrainingCrop(adjusted,offset,Boolean(c.reviewContext||c.manualCrops?.[j]))||c.manualCrops?.[j],
+      issue:!box?'no_region':c.manualCrops?.[j]||(offset||[]).some(value=>value!==0)?'crop_moved':
+        c.regionReview?.includes(col)||c.contextReview?.[j]?'preview_unavailable':
         !canvas||canvas.classList.contains('hidden')?'preview_unavailable':null
     }}));
   }
@@ -1076,6 +1118,8 @@ function render(){
   });
 
   function mark(s){
+    c.contextReview ??= [];
+    c.contextReview[j]=context;
     c.status[j]=s;
     c.reviewTimes ??= [];
     c.reviewTimes[j]=Date.now();
@@ -1202,6 +1246,12 @@ async function loadReviewJSON(file, photoIndices, append=false){
         const caseData=newCase(vals);
         if(Array.isArray(entry.reviewCandidates)){
           caseData.candidates=entry.reviewCandidates.filter(field=>cols.includes(field));
+        }
+        const context=entry.reviewContext;
+        if(Array.isArray(context)&&context.length===4&&context.every(v=>Number.isFinite(v)&&v>=0)
+           &&context[2]>0&&context[3]>0&&context[0]+context[2]<=1&&context[1]+context[3]<=1){
+          caseData.reviewContext=context;
+          if(Array.isArray(entry.regionReview))caseData.regionReview=entry.regionReview.filter(field=>cols.includes(field));
         }
         data[index].cases.push(caseData);
 
@@ -1594,11 +1644,12 @@ window.courtCutReview = Object.freeze({
     return data.flatMap((photo,pi)=>photo.cases.flatMap((row,ci)=>cols.map((field,j)=>{
       const crop=crops[pi]?.cases?.[ci]?.[j] ?? null;
       const offset=moved[pi+':'+ci+':'+j];
-      const movedCrop=offset?.some(value=>value!==0);
+      const manual=row.manualCrops?.[j];
+      const movedCrop=manual||offset?.some(value=>value!==0);
       return {photo:pi,row:ci,field,source:sources[pi],text:row.values[j],status:row.status[j],crop,
-        observedAt:row.reviewTimes?.[j] || observedAt,previewCrop:adjustedTrainingCrop(crop,offset),
+        observedAt:row.reviewTimes?.[j] || observedAt,previewCrop:adjustedTrainingCrop(manual||crop,offset,Boolean(row.reviewContext||manual))||manual,
         skipped:Boolean(skipType(row,j)),issue:!crop?'no_region':movedCrop?'crop_moved':
-          !photos[pi]?'preview_unavailable':null};
+          row.regionReview?.includes(field)||row.contextReview?.[j]||!photos[pi]?'preview_unavailable':null};
     })));
   },
   setStreamPending(value) {
