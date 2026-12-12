@@ -64,6 +64,7 @@ textarea{
 .cropTools{text-align:right;margin:2px 0 8px;flex:0 0 auto}
 .cropTools button{font-size:12px;padding:5px 8px}
 .cropTools button[aria-pressed="true"]{background:#243e62;color:#fff}
+.singleCrop[data-editing="true"]{outline:2px solid #243e62;outline-offset:-2px}
 .singleCrop{
   display:block;width:100%;height:auto;
   max-height:42vh;object-fit:contain;
@@ -787,6 +788,8 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
       edit.textContent=editing?'切り抜き位置の修正を終了':'切り抜き位置を修正';
       $('enlargeCrop').disabled=!editing;
       $('shrinkCrop').disabled=!editing;
+      canvas.dataset.editing=String(editing);
+      $('cropEditHint').hidden=!editing;
     }
     updateCropTools();
 
@@ -973,6 +976,7 @@ function render(){
         <button type="button" class="secondary" id="editCrop" aria-pressed="false">切り抜き位置を修正</button>
         <button type="button" class="secondary" id="enlargeCrop">枠を広げる</button>
         <button type="button" class="secondary" id="shrinkCrop">枠を狭める</button>
+        <p class="muted" id="cropEditHint" hidden>画像を動かすと、表示する切り抜き範囲が変わります。</p>
       </div>
       ${c.reviewContext&&box?'<button type="button" class="secondary" id="toggleReviewContext" aria-pressed="false">事件行全体を見る</button>':''}
       ${c.regionReview?.includes(col)?'<p class="muted">切り抜き範囲の確認が必要です。事件行全体や原本で文字を確認できます。</p>':''}
