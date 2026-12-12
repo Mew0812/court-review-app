@@ -635,6 +635,7 @@ function cropPixels(img,box){
 let releaseCropImage=()=>{};
 let previewOriginal, previewJPEG;
 let fullPreviewURL;
+let cropImageCache, cropViewport;
 function reviewPreview(original) {
   if (previewOriginal!==original) {
     previewOriginal=original;
@@ -642,11 +643,39 @@ function reviewPreview(original) {
   }
   return previewJPEG;
 }
+function loadCropImage(file, refresh) {
+  if(!refresh && cropImageCache?.file===file)return cropImageCache.ready;
+  cropImageCache?.release();
+  const img=new Image();
+  let disposed=false;
+  let url, cancel;
+  const ready=reviewPreview(file).catch(()=>{throw Error('blob-read');}).then(preview=>new Promise((resolve,reject)=>{
+    if(disposed){reject(Error('released'));return;}
+    cancel=()=>reject(Error('released'));
+    try{url=URL.createObjectURL(preview.blob);}
+    catch{reject(Error('blob-url'));return;}
+    img.onload=()=>resolve({img,format:preview.format});
+    img.onerror=()=>reject(Error('decode'));
+    img.src=url;
+  })).catch(error=>{
+    if(url){URL.revokeObjectURL(url);url=null;}
+    throw error;
+  });
+  cropImageCache={file,ready,release(){
+    disposed=true;
+    cancel?.();
+    img.onload=null;
+    img.onerror=null;
+    img.removeAttribute('src');
+    if(url){URL.revokeObjectURL(url);url=null;}
+  }};
+  return ready;
+}
 function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
   releaseCropImage();
   const photo=photos[item.pi];
   const box=context?item.c.reviewContext:
-    item.c.manualCrops?.[item.j] || crops[item.pi]?.cases?.[item.ci]?.[item.j];
+    item.c.manualCrops?.[item.j] || crops[item.pi]?.cases?.[item.ci]?.[item.j] || [0,0,1,1];
   const canvas=$('singleCrop');
   $('cropTools').hidden=true;
   const missing=$('cropMissing'), message=$('cropMessage');
@@ -675,8 +704,7 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
   message.textContent='原本から切り抜きを読み込み中…';
   missing.classList.remove('hidden');
 
-  const img=new Image();
-  let previewURL, active=true;
+  let active=true;
   const slow=setTimeout(()=>{
     if($('singleCrop')!==canvas || !canvas.classList.contains('hidden'))return;
     message.textContent='切り抜き画像の読み込みに時間がかかっています。';
@@ -686,18 +714,10 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
   releaseCropImage=()=>{
     active=false;
     clearTimeout(slow);
-    img.onload=null;
-    img.onerror=null;
-    img.removeAttribute('src');
-    if(previewURL)URL.revokeObjectURL(previewURL);
   };
-  img.onerror=()=>{
-    clearTimeout(slow);
-    if($('singleCrop')!==canvas)return;
-    showProblem('原本のデータを読み出しましたが、画像としてデコードできませんでした。','decode');
-  };
-
-  img.onload=()=>{
+  const draw=({img,format:decodedFormat})=>{
+    if(!active || $('singleCrop')!==canvas)return;
+    format=decodedFormat;
     clearTimeout(slow);
     if($('singleCrop')!==canvas)return;
     width=img.naturalWidth;
@@ -741,9 +761,19 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
       return;
     }
     const clamp=(v,lo,hi)=>Math.max(lo,Math.min(hi,v));
-    const viewportStart=(center,size,limit)=>size>=limit?(limit-size)/2:clamp(center-size/2,0,limit-size);
+    const minScale=Math.min(base.w/width,base.h/height,1);
+    const maxScale=Math.max(5,4*base.w/canvas.width);
     const initialView=()=>({scale:1,x:0,y:0});
-    let view=initialView();
+    const savedView=!context&&!editOnLoad && cropViewport?.file===photo.file &&
+      cropViewport.caseData===item.c && cropViewport.field===item.j;
+    let view=savedView?{...cropViewport.view}:initialView();
+    function remember(){
+      if(!context)cropViewport={file:photo.file,caseData:item.c,field:item.j,view:{...view}};
+    }
+    const viewportStart=(center,size,limit)=>{
+      const visible=Math.min(size*.2,limit*.2);
+      return clamp(center-size/2,visible-size,limit-visible);
+    };
 
     function paint(){
       const x=clamp(
@@ -770,6 +800,8 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
       const dx=canvas.width/vw, dy=canvas.height/vh;
       ctx.clearRect(0,0,canvas.width,canvas.height);
       ctx.drawImage(img,sx,sy,sw,sh,(sx-left)*dx,(sy-top)*dy,sw*dx,sh*dy);
+      canvas.dataset.sourceView=[left,top,vw,vh].join(',');
+      canvas.dataset.imageSize=[width,height].join(',');
     }
 
     try{paint();}
@@ -780,7 +812,7 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
     canvas.addEventListener('contextlost',()=>showProblem('切り抜き画像の表示が中断されました。','canvas'),{once:true});
 
     const edit=$('editCrop');
-    $('cropTools').hidden=context;
+    $('cropTools').hidden=context||!crops[item.pi]?.cases?.[item.ci]?.[item.j];
     const pointers=new Map();
     let gesture, tap, tapStart, editing=editOnLoad&&!context;
     function updateCropTools(){
@@ -797,6 +829,7 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
       if(pointers.size)return;
       editing=!editing;
       view=initialView();
+      remember();
       tap=null;
       updateCropTools();
       paint();
@@ -851,16 +884,20 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
           gesture.offset[1]-(point.y-gesture.y)*base.h/height];
       }else{
         const prior=gesture.view;
-        const scale=gesture.distance>0?clamp(prior.scale*point.distance/gesture.distance,.5,5):prior.scale;
+        const scale=gesture.distance>0?clamp(prior.scale*point.distance/gesture.distance,minScale,maxScale):prior.scale;
         view={scale,x:prior.x+base.w*(gesture.x/prior.scale-point.x/scale),
           y:prior.y+base.h*(gesture.y/prior.scale-point.y/scale)};
+        if(scale===minScale && prior.scale>minScale){
+          view.x=width/2-base.x-offset[0]*width-base.w/2;
+          view.y=height/2-base.y-offset[1]*height-base.h/2;
+        }
       }
       paint();
     });
 
     const finish=e=>{
       if(!pointers.delete(e.pointerId))return;
-      if(pointers.size){beginGesture();return;}
+      if(pointers.size){tapStart=null;beginGesture();return;}
       if(editing){
         if(e.type!=='pointerup'){
           offset=gesture.offset;
@@ -880,6 +917,7 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
           paint();
         }else tap={x:e.clientX,y:e.clientY,time};
       }else tap=null;
+      remember();
     };
 
     canvas.addEventListener('pointerup',finish);
@@ -888,17 +926,17 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
   };
 
   if(replaceURL && previewOriginal===photo.file){previewOriginal=null;previewJPEG=null;}
-  reviewPreview(photo.file).then(preview=>{
-    if(!active || $('singleCrop')!==canvas)return;
-    format=preview.format;
-    try{previewURL=URL.createObjectURL(preview.blob);}
-    catch{clearTimeout(slow);showProblem('原本から画像参照を作成できませんでした。','blob-url');return;}
-    img.src=previewURL;
-  }).catch(()=>{
-    if(active){clearTimeout(slow);showProblem('端末に保存した原本のデータを読み出せませんでした。','blob-read');}
+  loadCropImage(photo.file,replaceURL).then(draw).catch(error=>{
+    if(!active)return;
+    clearTimeout(slow);
+    const stage=error.message;
+    if(stage==='decode')showProblem('原本のデータを読み出しましたが、画像としてデコードできませんでした。',stage);
+    else if(stage==='blob-url')showProblem('原本から画像参照を作成できませんでした。',stage);
+    else showProblem('端末に保存した原本のデータを読み出せませんでした。','blob-read');
   });
 }
 function render(){
+  const oldView=cropViewport;
   releaseCropImage();
   releaseCropImage=()=>{};
   stats();
@@ -914,6 +952,8 @@ function render(){
     (onlyRecheck?'ON':'OFF');
 
   if(!hasData){
+    cropImageCache?.release();
+    cropImageCache=cropViewport=previewOriginal=previewJPEG=null;
     $('workspace').innerHTML='';
     return;
   }
@@ -926,6 +966,8 @@ function render(){
     :'0 / 0 項目';
 
   if(cursor===items.length||!items.length){
+    cropImageCache?.release();
+    cropImageCache=cropViewport=previewOriginal=previewJPEG=null;
     const summary=stats();
     const fullyReviewed=!streamPending&&summary.total>0&&summary.done===summary.total;
     $('workspace').innerHTML=`
@@ -956,9 +998,14 @@ function render(){
 
   const item=items[cursor];
   const {pi,ci,j,c,col}=item;
+  if(oldView?.caseData!==c || oldView?.field!==j)cropViewport=null;
   page=pi;
 
   const photo=photos[pi];
+  if(cropImageCache && cropImageCache.file!==photo?.file){
+    cropImageCache.release();
+    cropImageCache=previewOriginal=previewJPEG=null;
+  }
   const box=crops[pi]?.cases?.[ci]?.[j];
   let context=Boolean(c.reviewContext && !box);
 
@@ -969,7 +1016,7 @@ function render(){
         ${col}列・${names[j]}
       </div>
       <div class="cropLabel" id="cropLabel">${col}列 / ${j<3?names[j]:j===3?'上段当事者':'下段当事者'}</div>
-      ${box||c.reviewContext
+      ${photo||box||c.reviewContext
         ?'<canvas id="singleCrop" class="singleCrop hidden" aria-labelledby="cropLabel"></canvas>'
         :''}
       <div class="cropTools" id="cropTools" hidden>
@@ -1025,7 +1072,7 @@ function render(){
     toggle.textContent=context?'項目の範囲に戻る':'事件行全体を見る';
     const canvas=$('singleCrop');
     canvas.replaceWith(canvas.cloneNode(false));
-    showCrop(item,true,context);
+    showCrop(item,false,context);
   };
   $('retryCrop').onclick=async()=>{
     const button=$('retryCrop');
@@ -1123,7 +1170,14 @@ function render(){
 
   function mark(s){
     c.contextReview ??= [];
-    c.contextReview[j]=context;
+    const current=cropViewport?.caseData===c && cropViewport?.field===j && cropViewport.view;
+    const canvas=$('singleCrop');
+    const [rawW,rawH]=(canvas?.dataset.imageSize || '').split(',').map(Number);
+    const reference=c.manualCrops?.[j] || box;
+    const offField=Boolean(current && reference && rawW && rawH &&
+      (current.scale<.80 || Math.abs(current.x)>.35*reference[2]*rawW ||
+       Math.abs(current.y)>.35*reference[3]*rawH));
+    c.contextReview[j]=context||offField;
     c.status[j]=s;
     c.reviewTimes ??= [];
     c.reviewTimes[j]=Date.now();
