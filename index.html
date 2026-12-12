@@ -2,6 +2,7 @@
 <!doctype html>
 <html lang="ja">
 <head>
+<meta name="docstudio-release" content="2026.12.12.1">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DocStudio Review</title>
@@ -598,6 +599,9 @@ function resumeFromSaved(){
 function moveId(item){
   return `${item.pi}:${item.ci}:${item.j}`;
 }
+function exactReviewCrop(row,field){
+  return Array.isArray(row.reviewExact)?row.reviewExact.includes(field):Boolean(row.reviewContext);
+}
 function adjustedTrainingCrop(box,offset,exact=false){
   if(!Array.isArray(box)||box.length!==4||!offset?.some(value=>value!==0))return null;
   const [x,y,w,h]=box;
@@ -725,7 +729,7 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
 
     const originalBase=cropPixels(img,box);
     const base=originalBase&&(()=>{
-      const extra=(context||item.c.reviewContext||item.c.manualCrops?.[item.j])?0:originalBase.h*.10;
+      const extra=(context||exactReviewCrop(item.c,item.col)||item.c.manualCrops?.[item.j])?0:originalBase.h*.10;
       const top=Math.max(0,originalBase.y-extra);
       const bottom=Math.min(
         img.naturalHeight,
@@ -1138,7 +1142,7 @@ function render(){
     document.dispatchEvent(new CustomEvent('courtcut-review-field',{detail:{
       photo:pi,row:ci,field:col,source:sources[pi],text:c.values[j],crop:box,
       observedAt:status!==0 ? c.reviewTimes?.[j] || Date.now() : Date.now(),
-      status, skipped:Boolean(skipType(c,j)),previewCrop:adjustedTrainingCrop(adjusted,offset,Boolean(c.reviewContext||c.manualCrops?.[j]))||c.manualCrops?.[j],
+      status, skipped:Boolean(skipType(c,j)),previewCrop:adjustedTrainingCrop(adjusted,offset,Boolean(exactReviewCrop(c,col)||c.manualCrops?.[j]))||c.manualCrops?.[j],
       issue:!box?'no_region':c.manualCrops?.[j]||(offset||[]).some(value=>value!==0)?'crop_moved':
         c.regionReview?.includes(col)||c.contextReview?.[j]?'preview_unavailable':
         !canvas||canvas.classList.contains('hidden')?'preview_unavailable':null
@@ -1309,6 +1313,7 @@ async function loadReviewJSON(file, photoIndices, append=false){
         if(Array.isArray(context)&&context.length===4&&context.every(v=>Number.isFinite(v)&&v>=0)
            &&context[2]>0&&context[3]>0&&context[0]+context[2]<=1&&context[1]+context[3]<=1){
           caseData.reviewContext=context;
+          if(Array.isArray(entry.reviewExact))caseData.reviewExact=entry.reviewExact.filter(field=>cols.includes(field));
           if(Array.isArray(entry.regionReview))caseData.regionReview=entry.regionReview.filter(field=>cols.includes(field));
         }
         data[index].cases.push(caseData);
@@ -1705,7 +1710,7 @@ window.courtCutReview = Object.freeze({
       const manual=row.manualCrops?.[j];
       const movedCrop=manual||offset?.some(value=>value!==0);
       return {photo:pi,row:ci,field,source:sources[pi],text:row.values[j],status:row.status[j],crop,
-        observedAt:row.reviewTimes?.[j] || observedAt,previewCrop:adjustedTrainingCrop(manual||crop,offset,Boolean(row.reviewContext||manual))||manual,
+        observedAt:row.reviewTimes?.[j] || observedAt,previewCrop:adjustedTrainingCrop(manual||crop,offset,Boolean(exactReviewCrop(row,field)||manual))||manual,
         skipped:Boolean(skipType(row,j)),issue:!crop?'no_region':movedCrop?'crop_moved':
           row.regionReview?.includes(field)||row.contextReview?.[j]||!photos[pi]?'preview_unavailable':null};
     })));
