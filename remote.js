@@ -646,7 +646,7 @@
   async function useSkippedRetry(index){
     if(!review.photoIsSkipped(index))return;
     const owner=jobs.find(job=>job.name===activeSource && !job.discarded);
-    const retry=owner&&jobs.find(job=>job.reviewRoot===owner.name && job.skipRetry && job.received && job.positions[0]===index+1);
+    const retry=owner&&jobs.find(job=>job.reviewRoot===owner.name && job.skipRetry && job.received && !job.applied && job.positions[0]===index+1);
     const [saved,returned]=await Promise.all([owner&&readResult(owner.name),retry&&readResult(retry.name)]);
     if(!saved||!returned)throw new RemoteError('端末に再処理結果がありません。');
     if(saved.partial||!saved.sha256)throw new RemoteError('元の依頼の最終結果を受信してから、再処理結果を使ってください。');
@@ -659,12 +659,29 @@
       if(!await review.applySkippedRetry(index,original.photos[i],next))return;
       original.photos[i]={...next,trainingJob:retry.name};
       await workWrites.catch(()=>{});
+      retry.applied=true;
       await writeMany([
         ['result:'+owner.name,cachedResult({...saved,raw:JSON.stringify(original)})],
-        ['workspace',structuredClone({source:owner.name,review:review.snapshot()})]
+        ['workspace',structuredClone({source:owner.name,review:review.snapshot()})],['jobs',jobs]
       ]);
-    }catch(error){review.restore(snapshot);review.saveState();review.renderSkippedPhotos();throw error;}
+    }catch(error){delete retry.applied;review.restore(snapshot);review.saveState();review.renderSkippedPhotos();throw error;}
     finally{restoring=false;}
+  }
+
+  async function restoreSkippedRetries(){
+    const source=activeSource;
+    const seen=new Set();
+    for(const job of jobs.filter(item=>item.skipRetry && item.reviewRoot===source && !item.discarded)){
+      const index=job.positions[0]-1;
+      if(seen.has(index)||!review.photoIsSkipped(index))continue;
+      seen.add(index);
+      if(job.applied)continue;
+      const saved=job.received&&await readResult(job.name);
+      if(source!==activeSource||clearing)return;
+      const status=saved ? JSON.parse(saved.raw).photos.length ? '再処理結果あり' : '再処理に失敗しました' :
+        job.uploadError || ['error','cancelled'].includes(job.phase) ? '再処理に失敗しました' : '再処理中';
+      review.setRetryStatus(index,status);
+    }
   }
 
   async function retryFailed() {
@@ -928,6 +945,7 @@
       renderInputOrder();
     }
     await saveWork(true);
+    await restoreSkippedRetries();
   }
 
   async function appendResult(job, saved, waiting, photo) {
@@ -1269,6 +1287,7 @@
       await persist();
       if(activeSource===job.reviewRoot)review.setRetryStatus(job.positions[0]-1,
         result.photos.length?'再処理結果あり':'再処理に失敗しました');
+      await saveWork();
       try{await control(job,{attempt:job.attempt,ack:status.sha256});}
       catch(error){if(error.status!==404)throw error;}
       return;
@@ -1560,6 +1579,7 @@
     }
     restoring=false;
     workReady=true;
+    await restoreSkippedRetries();
     if (visibleJob()) {
       await restoreTerminal(visibleJob()).catch(workError);
       showOutcome(visibleJob());
