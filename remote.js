@@ -137,28 +137,80 @@
     if(job!==visibleJob())return;
     const payload=durable ? JSON.parse(durable.raw) : {};
     const received=new Set((payload.photos || []).map(photo=>photo.photoNumber));
+    const manual=new Set((payload.photos || []).filter(photo=>photo.manualReview===true).map(photo=>photo.photoNumber));
     const errors=new Set((payload.remoteSummary?.failed || []).map(photo=>photo.photoNumber));
     const positions=photoPositions(job);
     const returned=new Set(positions.filter((number,index)=>files.some(item=>
       item.name===`part-${number}.json` && item.id===job.partIds?.[index])));
-    const settled=status.phase==='complete' || (!status.phase && job.phase==='complete');
-    const processed=new Set([...received,...errors,...returned]);
-    const done=settled ? positions.length : Number.isInteger(status.done) ? status.done : 0;
+    const photoStates=status.photoStates || job.photoStates || {};
+    const requestedRetry=new Set(owner.pcRetry?.submitted ? owner.pcRetry.photos.map(photo=>photo.photoNumber) : []);
+    const retryStates=owner.pcRetry?.states || {};
     const retrying=new Set(job.reviewRoot && !job.received ? positions : []);
-    for(const p of retrying){if(!returned.has(p))processed.delete(p);}
-    positions.slice(0,done).forEach(p=>processed.add(p));
+    const done=Number.isInteger(status.done) ? status.done : 0;
+    const legacyActive=['transcribing','detecting'].includes(status.phase) ? positions[done] : undefined;
+    const stages={image:'画像読み込み',crop:'切り抜き・文字領域検出',initial_ocr:'項目検出・初回OCR',ocr:'高精度OCR',
+      json:'JSON生成・検証',return:'Driveへ返送'};
+    const time=seconds=>new Date(seconds*1000).toLocaleTimeString('ja-JP');
+    const counts={success:0,failed:0,processing:0,waiting:0};
+    const rows=owner.assets.map((asset,index)=>{
+      const p=index+1;
+      const photo=(requestedRetry.has(p) ? retryStates[p] : photoStates[p]) || {};
+      const state=photo.state;
+      let label;
+      if (manual.has(p) || photo.manualReview===true) {
+        manual.add(p);
+        label=received.has(p)?'手動確認が必要':job.partErrors?.[p]?'受信失敗':
+          state==='return_failed'?'返送失敗（手動確認）':'手動確認・iPhone受信待ち';
+      } else if (received.has(p)) {
+        counts.success++;
+        label=job.partErrors?.[p] ? '受信失敗（端末に保存済み・反映待ち）' : 'iPhone受信済み';
+      } else if ((requestedRetry.has(p) && state==='processing') || state==='retrying') {
+        counts.processing++;
+        label='再処理中';
+      } else if (state==='failed' || (errors.has(p) && !['success','returned','return_failed'].includes(state))) {
+        if (requestedRetry.has(p) && state!=='failed') {
+          counts.waiting++;
+          label='処理待ち（再処理依頼済み）';
+        } else if (retrying.has(p) && state!=='failed') {
+          counts.processing++;
+          label='再処理中';
+        } else {
+          counts.failed++;
+          label='処理失敗';
+        }
+      } else if (returned.has(p) || ['returned','return_failed','success','acknowledged'].includes(state)) {
+        counts.success++;
+        label=job.partErrors?.[p] ? '受信失敗' : returned.has(p) || ['returned','acknowledged'].includes(state) ?
+          'Drive返送済み・iPhone受信待ち' : state==='return_failed' ? '返送失敗' : 'PC処理成功・返送待ち';
+      } else if (state==='processing' || (!status.photoStates && p===legacyActive)) {
+        counts.processing++;
+        label='PCで処理中';
+      } else if (!status.photoStates && activePhases.includes(job.phase) && positions.slice(0,done).includes(p)) {
+        label='PC処理結果未確定';
+      } else {
+        counts.waiting++;
+        label='処理待ち';
+      }
+      const detail=state==='processing' || label==='再処理中' ?
+        [stages[photo.stage],photo.startedAt ? '開始 '+time(photo.startedAt) : ''].filter(Boolean).join('・') : '';
+      return {p,asset,label,detail};
+    });
     const progress=el('remoteProgress');
-    const total=owner.assets.length;
-    const errorLabel=settled?'エラー':'エラー（判明分）';
-    progress.textContent='送信 '+total+'枚 ／ PC処理済み '+processed.size+'枚 ／ iPhone受信 '+received.size+
-      '枚 ／ 未完了 '+(total-processed.size)+'枚 ／ '+errorLabel+' '+[...errors].filter(p=>!retrying.has(p)).length+'枚';
+    progress.textContent='送信 '+owner.assets.length+'枚 ／ PC処理成功 '+counts.success+
+      '枚 ／ PC処理失敗 '+counts.failed+'枚 ／ iPhone受信 '+received.size+
+      '枚 ／ PC処理中 '+counts.processing+'枚 ／ 処理待ち '+counts.waiting+'枚'+
+      (manual.size?' ／ 手動確認 '+manual.size+'枚':'');
+    const processing=rows.find(row=>row.label==='PCで処理中' || row.label==='再処理中');
+    if(processing)progress.textContent+=' ／ '+processing.p+'枚目 '+processing.label+
+      (processing.detail ? '（'+processing.detail+'）' : '');
+    updated ||= job.pcProgressAt;
+    if(owner.pcRetry?.updated && (!updated || Date.parse(owner.pcRetry.updated)>Date.parse(updated))){
+      updated=owner.pcRetry.updated;
+    }
     if(updated){
       const stamp=new Date(updated);
       if(Number.isFinite(stamp.getTime())){
-        progress.textContent+=' ／ 結果更新 '+stamp.toLocaleTimeString('ja-JP');
-        if(activePhases.includes(job.phase) && Date.now()-stamp.getTime()>180000){
-          progress.textContent+='（結果の更新待ち）';
-        }
+        progress.textContent+=' ／ PC進捗更新 '+stamp.toLocaleTimeString('ja-JP');
       }
     }
     progress.hidden=false;
@@ -166,14 +218,9 @@
     const details=el('remotePhotoProgress');
     if(details.dataset.job!==owner.name){details.open=false;details.dataset.job=owner.name;}
     details.hidden=false;
-    el('remotePhotoStates').replaceChildren(...owner.assets.map((asset,index)=>{
-      const p=index+1;
+    el('remotePhotoStates').replaceChildren(...rows.map(({p,asset,label,detail})=>{
       const li=document.createElement('li');
-      const state=received.has(p)?'iPhone受信済み':errors.has(p)&&!retrying.has(p)?'処理失敗':
-        returned.has(p)?'Drive返送済み':
-        processed.has(p)?'PC処理済み・結果待ち':
-        ['transcribing','detecting'].includes(status.phase)&&positions[done]===p?'PCで処理中':'処理待ち';
-      li.textContent=p+'枚目　'+asset.name+' ／ '+state;
+      li.textContent=p+'枚目　'+asset.name+' ／ '+label+(detail?'（'+detail+'）':'');
       return li;
     }));
   }
@@ -195,6 +242,7 @@
     return;
   }
   class RemoteError extends Error {}
+  class ReviewDeferred extends RemoteError {}
   const collator = new Intl.Collator('ja', {numeric:true, sensitivity:'base'});
   const compareNames = (a,b) => collator.compare(a,b) || (a < b ? -1 : Number(a > b));
   const sameOrder = (a,b) => a.length === b.length && a.every((file,i) => file === b[i]);
@@ -382,7 +430,8 @@
   }
   function outcome(payload) {
     const failed = (payload.remoteSummary?.failed || []).map(({photoNumber, reason}) => ({photoNumber, reason}));
-    return {total:payload.remoteSummary?.total ?? payload.photos.length, success:payload.photos.length, failed};
+    const manual=payload.photos.filter(photo=>photo.manualReview===true).length;
+    return {total:payload.remoteSummary?.total ?? payload.photos.length, success:payload.photos.length-manual, manual, failed};
   }
   function showOutcome(job) {
     const result = reviewJob(job)?.outcome;
@@ -394,8 +443,9 @@
     updateSendButton();
   }
   function showCounts(job,result) {
-    const status = !result.success ? 'エラー' : result.failed.length ? '一部処理完了' : '処理完了';
-    const counts = '送信：' + result.total + '枚 ／ 正常：' + result.success + '枚 ／ エラー：' + result.failed.length + '枚';
+    const status = result.manual ? '手動確認が必要' : !result.success ? 'エラー' : result.failed.length ? '一部処理完了' : '処理完了';
+    const counts = '送信：' + result.total + '枚 ／ 正常：' + result.success + '枚 ／ エラー：' + result.failed.length + '枚'+
+      (result.manual ? ' ／ 手動確認：'+result.manual+'枚' : '');
     const numbers = result.failed.map(failure => failure.photoNumber).sort((a,b)=>a-b);
     showJob(job, [status, counts, ...(numbers.length ? ['エラー：' + numbers.join('、') + '枚目'] : [])].join('\n\n'));
   }
@@ -691,7 +741,7 @@
     const failures = JSON.parse(saved.raw).remoteSummary?.failed || [];
     if (!failures.length) return;
     const positions = failures.map(failure => failure.photoNumber);
-    if (original.mode === 'ocr') {
+    if (original.mode === 'ocr' || (original.photoProgress===1 && original.photoStates)) {
       if (!token || Date.now() >= expires) await connect();
       const photos=positions.map(photoNumber=>({
         photoNumber,sha256:original.uploaded?.[saved.assets[photoNumber-1]?.key]
@@ -700,7 +750,7 @@
         throw new RemoteError('再処理する原本の識別情報を確認できません。');
       }
       await checkRoot(original.root,context('control',original));
-      original.pcRetry ||= {attempt:nonce(),photos};
+      original.pcRetry ||= {attempt:nonce(),photos,mode:original.mode==='ocr' ? 'ocr' : 'transcript',manualReview:1};
       await persist();
       const {attempt}=original.pcRetry;
       const name='retry-request-'+original.name+'-'+attempt+'.json';
@@ -708,6 +758,8 @@
         await create({name,parents:[original.root],mimeType:'application/json'},
           object({version:1,job:original.name,...original.pcRetry}),context('control',original));
       }
+      original.pcRetry.submitted=true;
+      await persist();
       showJob(visibleJob(),'失敗した写真の再処理をPCに依頼しました。');
       return;
     }
@@ -737,7 +789,21 @@
     return saved;
   }
   async function receivePCRetries(job, children) {
-    if (!job || job.mode!=='ocr') return;
+    if (!job || (job.mode!=='ocr' && !job.pcRetry)) return;
+    const pending=job.pcRetry;
+    if (pending) {
+      const info=children.find(entry=>entry.name==='retry-progress-'+job.name+'-'+pending.attempt+'.json');
+      if (info && (!info.modifiedTime || pending.updated!==info.modifiedTime)) {
+        try {
+          const status=await (await media(info.id,context('progress',job))).json();
+          if(status.job===job.name && status.attempt===pending.attempt){
+            pending.states=status.photoStates;
+            pending.updated=info.modifiedTime;
+            await persist();
+          }
+        } catch(error) { await logJobError(job,'retry-progress',error.message).catch(workError); }
+      }
+    }
     const prefix='retry-result-'+job.name+'-';
     for (const file of children.filter(entry=>entry.name.startsWith(prefix) &&
       /^[a-f0-9]{32}\.json$/.test(entry.name.slice(prefix.length)))) {
@@ -769,7 +835,8 @@
       await persist();
       const scope=context('control',job);
       const request=children.find(entry=>entry.name==='retry-request-'+job.name+'-'+attempt+'.json');
-      for (const entry of [request,file]) {
+      const progress=children.find(entry=>entry.name==='retry-progress-'+job.name+'-'+attempt+'.json');
+      for (const entry of [request,progress,file]) {
         if (!entry) continue;
         try { await call(api,'/files/'+entry.id,{}, {method:'DELETE'},scope); }
         catch(error) { if (error.status!==404) throw error; }
@@ -811,9 +878,10 @@
     }
     await create({id:control, name:'control.json', mimeType:'application/json', parents:[folder]},
       object({attempt:job.attempt}),setup);
+    job.photoProgress=1;
     await create({id:ready, name:'request.json', mimeType:'application/json', parents:[folder]},
       object({version:1, job:job.name, control, result, files:manifest, positions:job.positions, mode:job.mode,
-        parts:job.partIds}),setup);
+        parts:job.partIds, photoProgress:job.photoProgress,manualReview:1}),setup);
     job.phase = 'queued';
     job.assets = job.assets.filter(asset => asset.key.startsWith('photo'));
     await persist();
@@ -833,7 +901,7 @@
     await persist();
     showJob(job,phases.queued);
   }
-  function validateRows(cases, combined, allowObject = false) {
+  function validateRows(cases, combined, allowObject = false, allowMissing = false) {
     for (const row of cases) {
       if (!row || typeof row !== 'object' || Array.isArray(row) ||
           review.columns.some(col => row[col] != null && typeof row[col] !== 'string')) {
@@ -842,11 +910,17 @@
       if (row.crops !== undefined && (!row.crops || typeof row.crops !== 'object' || Array.isArray(row.crops))) {
         throw Error('切り抜き座標の形式が不正です。');
       }
+      if(row.cropErrors!==undefined && (!row.cropErrors || typeof row.cropErrors!=='object' ||
+          Array.isArray(row.cropErrors) || Object.entries(row.cropErrors).some(([field,codes])=>
+            !review.columns.includes(field) || row.crops?.[field]!==undefined ||
+            !Array.isArray(codes) || !codes.length || codes.some(code=>typeof code!=='string'||!/^[a-z_]{1,32}$/.test(code))))) {
+        throw Error('切り抜きエラーの形式が不正です。');
+      }
       if (!combined) continue;
       for (const [index, col] of review.columns.entries()) {
         const source = row.crops?.[col];
         if (source === undefined) {
-          if (review.requiredCrop(row,index)) throw Error('必要な切り抜き座標がありません。');
+          if (!allowMissing && review.requiredCrop(row,index) && !row.cropErrors?.[col]) throw Error('必要な切り抜き座標がありません。');
           continue;
         }
         const box = allowObject && source && !Array.isArray(source)
@@ -871,7 +945,23 @@
     for (const photo of payload.photos) {
       if (expected.get(photo.photoNumber) !== photo.filename || !expected.delete(photo.photoNumber) ||
           !Array.isArray(photo.cases)) throw Error('結合JSONの写真の対応が正しくありません。');
-      validateRows(photo.cases,true);
+      validateRows(photo.cases,true,false,photo.manualReview===true);
+      if(photo.layoutCandidates!==undefined){
+        const candidates=photo.layoutCandidates;
+        if(photo.manualReview!==true || !Array.isArray(candidates) || candidates.length>12)
+          throw Error('帳票候補の形式が不正です。');
+        for(const candidate of candidates){
+          if(!Array.isArray(candidate?.box)||candidate.box.length!==4||
+             candidate.box.some(n=>!Number.isFinite(n)||n<0)||!candidate.box[2]||!candidate.box[3]||
+             candidate.box[0]+candidate.box[2]>1.000001||candidate.box[1]+candidate.box[3]>1.000001||
+             !Array.isArray(candidate.cases)||candidate.cases.length>500||candidate.rowCount!==candidate.cases.length){
+            throw Error('帳票候補の範囲を確認できません。');
+          }
+          if(candidate.id!==undefined && !/^[a-f0-9]{24}$/.test(candidate.id))
+            throw Error('帳票候補の識別情報が不正です。');
+          validateRows(candidate.cases,true,false,true);
+        }
+      }
     }
   }
   async function mergeRetry(job, saved) {
@@ -911,7 +1001,7 @@
       const hasCases = snapshot.data.some(photo => photo.cases.length);
       if (!previous && hasCases &&
           !saved.manual && !confirm('現在の照合作業から遠隔処理の結果に切り替えますか？')) {
-        throw Error('端末に結果を保存しました。現在の照合作業を続けます。');
+        throw new ReviewDeferred('端末に結果を保存しました。現在の照合作業を続けます。');
       }
       if (previous) await write('review:' + previous, snapshot);
       else if (hasCases) {
@@ -953,7 +1043,13 @@
     if (!owner || await discarded(owner)) return;
     if (activeSource!==owner.name) {
       if (job !== visibleJob() || job.deferReview || document.body.classList.contains('reviewMode')) return;
-      await useSaved(owner,saved);
+      try { await useSaved(owner,saved); }
+      catch(error) {
+        if(!(error instanceof ReviewDeferred))throw error;
+        job.deferReview=true;
+        await persist();
+        return;
+      }
     } else {
       const payload=photo ? {version:1,photos:[photo]} : JSON.parse(saved.raw);
       const loaded=await review.loadReviewJSON(new File([photo?JSON.stringify(payload):saved.raw],saved.result,
@@ -974,25 +1070,46 @@
     const received=await read(receipt) || {};
     for(const [i,position] of positions.entries()) {
       const part=files.find(file=>file.id===job.partIds[i]&&file.name===`part-${position}.json`);
-      if(!part || received[position]===part.id)continue;
-      const packet=await (await media(part.id,context('result',job))).json();
-      if(packet.job!==job.name || packet.attempt!==job.attempt || packet.photo?.photoNumber!==position){
-        throw new RemoteError('受信した写真結果の依頼番号が一致しません。');
+      if(!part || (received[position]===part.id && !job.partErrors?.[position]))continue;
+      try {
+        let saved=await read(target);
+        const payload=saved ? JSON.parse(saved.raw) :
+          {version:1,photos:[],remoteSummary:{total:owner.assets.length,failed:[]}};
+        const existing=payload.photos.find(photo=>photo.photoNumber===position);
+        let photo=existing;
+        if(received[position]!==part.id){
+          const packet=await (await media(part.id,context('result',job))).json();
+          const asset=job.assets[i];
+          const bound=packet.originalSHA256!==undefined || (job.photoProgress===1 && job.photoStates);
+          if(packet.job!==job.name || packet.attempt!==job.attempt || packet.photo?.photoNumber!==position ||
+             (bound && (!/^[a-f0-9]{64}$/.test(packet.originalSHA256) ||
+               packet.originalSHA256!==job.uploaded?.[asset.key]))){
+            throw new RemoteError('受信した写真結果と送信した依頼・原本が一致しません。');
+          }
+          validate({version:1,photos:[packet.photo]},[asset],[position]);
+          if(existing && await review.sourceId(existing)!==await review.sourceId(packet.photo)) {
+            throw new RemoteError('保存済みの写真結果と受信内容が一致しません。');
+          }
+          photo=existing || packet.photo;
+          if(!existing)payload.photos.push(photo);
+          payload.remoteSummary.failed=payload.remoteSummary.failed.filter(failure=>failure.photoNumber!==position);
+          saved={...saved,raw:JSON.stringify(payload),result:'写真別結果.json',assets:owner.assets,partial:true};
+          await writeMany([[target,cachedResult(saved)],[receipt,{...received,[position]:part.id}]]);
+          received[position]=part.id;
+        }
+        await appendResult(job,{...saved,assets:owner.assets},true,photo);
+        if(job.partErrors?.[position]){
+          delete job.partErrors[position];
+          await persist();
+        }
+      } catch(error){
+        job.partErrors ||= {};
+        const message=error.message || error.name;
+        if(job.partErrors[position]!==message){
+          job.partErrors[position]=message;
+          await logJobError(job,'part:'+position,message).catch(workError);
+        }
       }
-      validate({version:1,photos:[packet.photo]},[job.assets[i]],[position]);
-      const old=await read(target);
-      const payload=old ? JSON.parse(old.raw) : {version:1,photos:[],remoteSummary:{total:owner.assets.length,failed:[]}};
-      const existing=payload.photos.find(photo=>photo.photoNumber===position);
-      if(existing && await review.sourceId(existing)!==await review.sourceId(packet.photo)) {
-        throw new RemoteError('保存済みの写真結果と受信内容が一致しません。');
-      }
-      if(!existing)payload.photos.push(packet.photo);
-      payload.remoteSummary.failed=payload.remoteSummary.failed.filter(failure=>failure.photoNumber!==position);
-      const saved={...old,raw:JSON.stringify(payload),result:'写真別結果.json',assets:owner.assets,partial:true};
-      received[position]=part.id;
-      await writeMany([[target,cachedResult(saved)],[receipt,received]]);
-      try {await appendResult(job,saved,true,packet.photo);}
-      catch(error){job.deferReview=true;await persist();throw error;}
     }
   }
 
@@ -1033,6 +1150,17 @@
         continue;
       }
       if(review.photoIsSkipped(detail.photo))continue;
+      if(detail.panelId){
+        if(photo.manualReview!==true || !photo.layoutCandidates?.some(panel=>panel.id===detail.panelId))continue;
+        const key=photo.trainingToken+':panel';
+        const signature=JSON.stringify([detail.panelId,detail.rows]);
+        if(known[key]===signature)continue;
+        records[key]={root:job.root,token:photo.trainingToken,jobName:job.name,
+          item:{action:'panel-selection',panelId:detail.panelId,rows:detail.rows,observedAt:detail.observedAt}};
+        known[key]=signature;
+        changed=true;
+        continue;
+      }
       const base=photo.cases[detail.row]?.crops?.[detail.field] ?? null;
       const confirmed=detail.status===1 && !detail.issue && base &&
         JSON.stringify(base)===JSON.stringify(detail.crop) && detail.text.trim();
@@ -1040,10 +1168,14 @@
       const issue=detail.issue || (!base?'no_region':null);
       const previewCrop=issue==='crop_moved' ? detail.previewCrop || null : null;
       const referenceText=issue && detail.status===1 ? detail.text.trim().slice(0,400) : '';
-      const signature=JSON.stringify([2,detail.status,issue,confirmed?detail.text:null,previewCrop,referenceText]);
+      const manual=photo.manualReview===true;
+      const signature=manual ? JSON.stringify(['manual',detail.status,detail.previewCrop,detail.text]) :
+        JSON.stringify([2,detail.status,issue,confirmed?detail.text:null,previewCrop,referenceText]);
       if (known[key]===signature || (detail.status===0 && !known[key])) continue;
       const item={row:detail.row,field:detail.field,crop:base,observedAt:detail.observedAt,reviewStatus:detail.status};
-      if (confirmed) Object.assign(item,{confirmed:true,text:detail.text});
+      if (manual) Object.assign(item,{action:'manual-region',text:detail.text.trim().slice(0,400),
+                                     previewCrop:detail.previewCrop||detail.crop||null});
+      else if (confirmed) Object.assign(item,{confirmed:true,text:detail.text});
       else Object.assign(item,{action:'revoke',issue,previewCrop,referenceText:referenceText||null});
       records[key]={root:job.root,token:photo.trainingToken,jobName:job.name,item};
       known[key]=signature;
@@ -1176,8 +1308,9 @@
         const records=Object.entries(await read('trainingPending') || {}).filter(([key,record])=>
           record.root===folder && !assigned.has(JSON.stringify([key,record.item.observedAt])));
         if (!records.length) return;
-        const token=records[0][1].token;
-        const entries=records.filter(([,record])=>record.token===token).slice(0,100);
+        const first=records[0][1], token=first.token;
+        const entries=records.filter(([,record])=>record.token===token &&
+          (record.item.action==='panel-selection')===(first.item.action==='panel-selection')).slice(0,100);
         batch={root:folder,entries,body:JSON.stringify({version:2,token,fields:entries.map(([,r])=>r.item)})};
         hash=await hex(new TextEncoder().encode(batch.body));
         batches[hash]=batch;
@@ -1300,7 +1433,8 @@
       const combined = job.reviewRoot ? await mergeRetry(job, saved) : saved;
       reviewTarget.outcome = outcome(JSON.parse(combined.raw));
       try {
-        if (reviewTarget.outcome.success && (activeSource===reviewTarget.name || (!job.deferReview && job === visibleJob()))) {
+        if ((reviewTarget.outcome.success || reviewTarget.outcome.manual) &&
+            (activeSource===reviewTarget.name || (!job.deferReview && job === visibleJob()))) {
           await appendResult(job,combined,false);
         }
       } catch (error) {
@@ -1309,6 +1443,7 @@
         throw error;
       }
       job.received = true;
+      delete job.partErrors;
       await persist();
     }
     try {
@@ -1337,11 +1472,13 @@
   }
   async function pollDrive() {
     const job = currentJob();
+    let connectionRead=false;
     try {
       const connectionScope=context('heartbeat');
       const children = await list(root,connectionScope);
       const heartbeat = children.find(file => file.name === 'heartbeat.json');
       const connection = heartbeat ? await (await media(heartbeat.id,connectionScope)).json() : {};
+      connectionRead=true;
       const stamp = connection.time || 0;
       const offlineAfter = Math.max(75, Math.min(300, Number(connection.interval) || 10) * 3);
       el('remotePC').textContent = Date.now()/1000 - stamp < offlineAfter ? 'PC接続中' : 'PCオフライン';
@@ -1370,6 +1507,9 @@
             el('trainingMessage').textContent=error.message || '学習データの送受信に失敗しました。';
           }).then(()=>trainingStatus(trainingState)).catch(workError).finally(()=>{activeTraining=null;});
       }
+    } catch(error) {
+      if(!connectionRead)el('remotePC').textContent='PC接続状況を取得できません';
+      throw error;
     } finally {
       updateSendButton();
     }
@@ -1403,8 +1543,10 @@
         await showPhotoProgress(job).catch(workError);
         return;
       }
-      if (job.phase!==status.phase) {
+      if (job.phase!==status.phase || (file.modifiedTime && file.modifiedTime!==job.pcProgressAt)) {
         job.phase = status.phase;
+        job.pcProgressAt=file.modifiedTime || job.pcProgressAt;
+        job.photoStates=status.photoStates || job.photoStates;
         await persist();
       }
       if (busy) return;

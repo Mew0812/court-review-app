@@ -2,7 +2,7 @@
 <!doctype html>
 <html lang="ja">
 <head>
-<meta name="docstudio-release" content="2026.12.16.1">
+<meta name="docstudio-release" content="2026.12.17.1">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DocStudio Review</title>
@@ -51,6 +51,7 @@ textarea{
 }
 .muted{color:#65768e;font-size:13px}
 .hidden{display:none!important}
+#manualReviewTools[hidden],#manualPanelTools[hidden],#manualCropAxes[hidden]{display:none}
 .count{font-size:17px;font-weight:800}
 .progress{
   height:9px;background:#e0e8f3;
@@ -117,6 +118,8 @@ textarea{
 .originalScroll img{
   display:block;max-width:100%;height:auto;margin:auto
 }
+.originalImageFrame{position:relative;width:fit-content;max-width:100%;margin:auto}
+#originalCandidateBox{position:absolute;outline:3px solid #f59e0b;outline-offset:2px;pointer-events:none}
 body.originalOpen{overflow:hidden}
 #sheetStatus{
   font-size:13px;color:#52647c;
@@ -338,6 +341,19 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
     </button>
 
   </div>
+  <div class="toolbar" id="manualReviewTools" hidden>
+    <label for="manualReviewPhoto">手動確認が必要な写真</label>
+    <select id="manualReviewPhoto"></select>
+    <button class="secondary" id="manualGo" type="button">写真を確認</button>
+    <button class="secondary" id="manualAdd" type="button">事件行を追加</button>
+    <button class="secondary" id="manualComplete" type="button">この写真の確認を完了</button>
+    <div class="toolbar" id="manualPanelTools" hidden>
+      <label for="manualPanel">帳票候補</label>
+      <select id="manualPanel"></select>
+      <button class="secondary" id="manualShowPanel" type="button">原本で候補を表示</button>
+      <button class="secondary" id="manualUsePanel" type="button">この帳票候補を使う</button>
+    </div>
+  </div>
 </section>
 
 <div id="workspace"></div>
@@ -350,7 +366,7 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
 <div id="originalModal" class="hidden"
   role="dialog" aria-modal="true" aria-label="原本写真">
   <div class="originalScroll">
-    <img id="originalPhoto" alt="原本写真全体">
+    <div class="originalImageFrame"><img id="originalPhoto" alt="原本写真全体"><div id="originalCandidateBox" hidden></div></div>
   </div>
   <button id="closeOriginal">閉じる</button>
 </div>
@@ -603,11 +619,168 @@ function resumeFromSaved(){
   render();
 }
 
+function renderManualTools(){
+  const select=$('manualReviewPhoto');
+  const previous=select.value;
+  const candidates=data.flatMap((photo,index)=>photo.manualReview?[index]:[]);
+  $('manualReviewTools').hidden=!candidates.length;
+  select.replaceChildren(...candidates.map(index=>new Option(
+    `${index+1}枚目 ${photos[index]?.name || ''} ${data[index].manualComplete?'（確認完了）':''}`,index)));
+  if(candidates.includes(Number(previous)) && previous!=='')select.value=previous;
+  renderManualPanels();
+}
+
+function renderManualPanels(){
+  const photo=data[Number($('manualReviewPhoto').value)];
+  const panels=photo?.layoutCandidates||[];
+  const select=$('manualPanel');
+  const previous=$('manualPanelTools').dataset.photo===$('manualReviewPhoto').value ? select.value : '';
+  $('manualPanelTools').dataset.photo=$('manualReviewPhoto').value;
+  $('manualPanelTools').hidden=!panels.length || !photo?.manualReview || Boolean(photo.selectedPanel) ||
+    Boolean(photo.cases.length && (panels.length!==1 || !panels[0].id));
+  select.replaceChildren(new Option('帳票を選択',''),...panels.map((panel,i)=>new Option(
+    `候補${i+1}（${panel.rowCount}行）`,i)));
+  select.value=previous;
+  setManualPanelButtons();
+}
+
+$('manualReviewPhoto').onchange=renderManualPanels;
+function setManualPanelButtons(){
+  const empty=$('manualPanel').value==='';
+  $('manualUsePanel').disabled=empty;
+  $('manualShowPanel').disabled=empty;
+}
+$('manualPanel').onchange=setManualPanelButtons;
+$('manualShowPanel').onclick=()=>{
+  const position=$('manualReviewPhoto').value, index=$('manualPanel').value;
+  if(position===''||index==='')return;
+  const box=data[Number(position)]?.layoutCandidates?.[Number(index)]?.box;
+  if(box)showManualOriginal(Number(position),box,()=> $('manualReviewPhoto').value===position && $('manualPanel').value===index);
+};
+$('manualUsePanel').onclick=()=>{
+  const position=$('manualReviewPhoto').value, index=$('manualPanel').value;
+  if(position===''||index==='')return;
+  const pi=Number(position),photo=data[pi];
+  if(!photo?.manualReview || photo.selectedPanel)return;
+  const selected=photo.layoutCandidates?.[Number(index)];
+  if(!selected?.cases?.length)return;
+  if(photo.cases.length){
+    // A single candidate can be confirmed without replacing the rows already under review.
+    if(photo.layoutCandidates.length!==1 || !selected.id)return;
+    photo.selectedPanel=selected.id;
+    photo.manualComplete=false;
+    save();
+    render();
+    return;
+  }
+  photo.cases=selected.cases.map(row=>{
+    const entry=newCase(cols.map(col=>row[col]));
+    entry.reviewContext=row.reviewContext;
+    entry.reviewExact=cols.filter(col=>row.crops?.[col]);
+    entry.regionReview=entry.reviewExact.slice();
+    return entry;
+  });
+  crops[pi]={cases:selected.cases.map(row=>cols.map(col=>row.crops?.[col]||null))};
+  photo.selectedPanel=selected.id || null;
+  photo.manualComplete=false;
+  if(!arrival.includes(pi))arrival.push(pi);
+  saveCrops();
+  save();
+  navigateManual(false);
+};
+
+function navigateManual(add){
+  const position=$('manualReviewPhoto').value;
+  if(position==='')return;
+  const pi=Number(position), photo=data[pi];
+  if(!photo?.manualReview || !photos[pi])return;
+  if(add && photo.cases.length>=500)return;
+  if(add){
+    photo.cases.push(newCase());
+    photo.manualComplete=false;
+    if(!arrival.includes(pi))arrival.push(pi);
+    save();
+  }
+  onlyRecheck=false;
+  const target=allItems().findIndex(item=>item.pi===pi && (!add || item.ci===photo.cases.length-1));
+  if(target>=0){cursor=target;render();return;}
+  showManualOriginal(pi,null,()=> $('manualReviewPhoto').value===position);
+}
+
+function showManualOriginal(pi,box,current){
+  const file=photos[pi]?.file;
+  if(!file)return;
+  reviewPreview(file).then(preview=>{
+    if(photos[pi]?.file!==file || !current())return;
+    if(fullPreviewURL)URL.revokeObjectURL(fullPreviewURL);
+    fullPreviewURL=URL.createObjectURL(preview.blob);
+    const marker=$('originalCandidateBox');
+    marker.hidden=!box;
+    if(box){
+      const [left,top,width,height]=box.map(value=>`${value*100}%`);
+      Object.assign(marker.style,{left,top,width,height});
+    }
+    $('originalPhoto').src=fullPreviewURL;
+    $('originalModal').classList.remove('hidden');
+    document.body.classList.add('originalOpen');
+  }).catch(()=>toast('端末の原本を読み出せませんでした。'));
+}
+
+$('manualGo').onclick=()=>navigateManual(false);
+$('manualAdd').onclick=()=>navigateManual(true);
+$('manualComplete').onclick=()=>{
+  const position=$('manualReviewPhoto').value;
+  if(position==='')return;
+  const photo=data[Number(position)];
+  if(!photo?.manualReview)return;
+  if(photo.cases.some(row=>!row.values[2].trim() || row.status.some((state,j)=>!skipType(row,j)&&state!==1))){
+    toast('事件番号を入力し、必要な項目をすべて確認してください。');
+    return;
+  }
+  if(!photo.cases.length && !confirm('原本に登録対象の事件がないことを確認しましたか？'))return;
+  photo.manualComplete=true;
+  if(photo.selectedPanel)photo.panelCompletedAt=Date.now();
+  save();
+  render();
+  const panel=panelReview(Number(position),photo);
+  if(panel)document.dispatchEvent(new CustomEvent('courtcut-review-field',{detail:panel}));
+};
+
 function moveId(item){
   return `${item.pi}:${item.ci}:${item.j}`;
 }
 function exactReviewCrop(row,field){
   return Array.isArray(row.reviewExact)?row.reviewExact.includes(field):Boolean(row.reviewContext);
+}
+
+function panelReview(pi,photo){
+  if(!photo.manualComplete || !photo.panelCompletedAt || !photo.selectedPanel || !photo.cases.length)return null;
+  const rows=photo.cases.map((row,ci)=>{
+    const fields={};
+    cols.forEach((field,j)=>{
+      if(skipType(row,j))return;
+      const manual=row.manualCrops?.[j];
+      const base=manual||crops[pi]?.cases?.[ci]?.[j];
+      const offset=moved[`${pi}:${ci}:${j}`];
+      const box=adjustedTrainingCrop(base,offset,Boolean(exactReviewCrop(row,field)||manual))||base;
+      if(box)fields[field]=recordBox(box);
+    });
+    const boxes=Object.values(fields);
+    let bounds=null;
+    if(boxes.length){
+      const x=Math.min(...boxes.map(box=>box[0])),y=Math.min(...boxes.map(box=>box[1]));
+      bounds=[x,y,Math.max(...boxes.map(box=>box[0]+box[2]))-x,Math.max(...boxes.map(box=>box[1]+box[3]))-y];
+    }
+    return {bounds:bounds&&recordBox(bounds),fields};
+  });
+  return {photo:pi,source:sources[pi],status:1,observedAt:photo.panelCompletedAt,panelId:photo.selectedPanel,rows};
+}
+function recordBox(box){
+  // Six decimal places are smaller than a source pixel, including in very large originals.
+  const units=1_000_000;
+  const [x,y,w,h]=box.map(value=>Math.round(value*units));
+  const left=Math.min(units-1,x), top=Math.min(units-1,y);
+  return [left,top,Math.min(units-left,Math.max(1,w)),Math.min(units-top,Math.max(1,h))].map(value=>value/units);
 }
 function adjustedTrainingCrop(box,offset,exact=false){
   if(!Array.isArray(box)||box.length!==4||!offset?.some(value=>value!==0))return null;
@@ -823,7 +996,8 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
     canvas.addEventListener('contextlost',()=>showProblem('切り抜き画像の表示が中断されました。','canvas'),{once:true});
 
     const edit=$('editCrop');
-    $('cropTools').hidden=context||!crops[item.pi]?.cases?.[item.ci]?.[item.j];
+    const manual=data[item.pi]?.manualReview===true;
+    $('cropTools').hidden=context||(!crops[item.pi]?.cases?.[item.ci]?.[item.j]&&!item.c.manualCrops?.[item.j]);
     const pointers=new Map();
     let gesture, tap, tapStart, editing=editOnLoad&&!context;
     function updateCropTools(){
@@ -833,6 +1007,7 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
       $('shrinkCrop').disabled=!editing;
       canvas.dataset.editing=String(editing);
       $('cropEditHint').hidden=!editing;
+      $('manualCropAxes').hidden=!manual||!editing;
     }
     updateCropTools();
 
@@ -845,12 +1020,11 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
       updateCropTools();
       paint();
     };
-    for(const [name,factor] of [['enlargeCrop',1.18],['shrinkCrop',1/1.18]]){
-      $(name).onclick=()=>{
+    function resizeCrop(widthFactor,heightFactor){
         if(!editing||pointers.size)return;
         const cr=[(base.x+offset[0]*width)/width,(base.y+offset[1]*height)/height,base.w/width,base.h/height];
-        const w=clamp(cr[2]*factor,Math.min(1,10/width),1);
-        const h=clamp(cr[3]*factor,Math.min(1,10/height),1);
+        const w=clamp(cr[2]*widthFactor,Math.min(1,10/width),1);
+        const h=clamp(cr[3]*heightFactor,Math.min(1,10/height),1);
         item.c.manualCrops ??= [];
         item.c.manualCrops[item.j]=[clamp(cr[0]+(cr[2]-w)/2,0,1-w),clamp(cr[1]+(cr[3]-h)/2,0,1-h),w,h];
         delete moved[key];
@@ -861,7 +1035,14 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
           canvas.replaceWith(canvas.cloneNode(false));
           showCrop(item,true,false,true);
         }
-      };
+    }
+    $('enlargeCrop').onclick=()=>resizeCrop(1.18,1.18);
+    $('shrinkCrop').onclick=()=>resizeCrop(1/1.18,1/1.18);
+    const axes=$('manualCropAxes');
+    if(axes){
+      for(const button of axes.querySelectorAll('button')){
+        button.onclick=()=>resizeCrop(Number(button.dataset.width),Number(button.dataset.height));
+      }
     }
 
     function focus(){
@@ -953,6 +1134,7 @@ function render(){
   stats();
   renderSkippedPhotos();
   workChanged();
+  renderManualTools();
 
   const items=allItems();
   const hasData=Math.max(photos.length,data.length)>0;
@@ -981,13 +1163,15 @@ function render(){
     cropImageCache?.release();
     cropImageCache=cropViewport=previewOriginal=previewJPEG=null;
     const summary=stats();
-    const fullyReviewed=!streamPending&&summary.total>0&&summary.done===summary.total;
+    const fullyReviewed=!streamPending&&summary.total>0&&summary.done===summary.total&&
+      !data.some(photo=>!photo.skippedAt&&photo.manualReview&&!photo.manualComplete);
     $('workspace').innerHTML=`
       <section class="card singleCard doneMessage">
         <h2>${streamPending?'次の写真を処理中':fullyReviewed
           ?(pendingRemote.length
             ?`受信済みの項目をすべて確認しました。未処理の写真が${pendingRemote.length}枚あります。`
             :data.some(p=>p.skippedAt)?'スキップした写真を除く確認が終了しました':'すべての項目を確認しました')
+          :data.some(photo=>!photo.skippedAt&&photo.manualReview&&!photo.manualComplete)?'手動確認が必要な写真があります'
           :onlyRecheck?'再チェック対象の確認が終了しました'
           :data.some(p=>p.skippedAt)?'表示できる写真の確認が終了しました':'すべての項目を表示しました'}</h2>
         <p>確認結果は保存されています。</p>
@@ -1019,7 +1203,8 @@ function render(){
     cropImageCache=previewOriginal=previewJPEG=null;
   }
   const box=crops[pi]?.cases?.[ci]?.[j];
-  let context=Boolean(c.reviewContext && !box);
+  let context=Boolean(c.reviewContext && !box && !c.manualCrops?.[j]);
+  const cropError=c.cropErrors?.[col];
 
   $('workspace').innerHTML=`
     <section class="card singleCard">
@@ -1032,13 +1217,21 @@ function render(){
         ?'<canvas id="singleCrop" class="singleCrop hidden" aria-labelledby="cropLabel"></canvas>'
         :''}
       <div class="cropTools" id="cropTools" hidden>
+        <div id="manualCropAxes" class="toolbar" hidden>
+          <button type="button" data-width="1.18" data-height="1">幅を広げる</button>
+          <button type="button" data-width="0.85" data-height="1">幅を狭める</button>
+          <button type="button" data-width="1" data-height="1.18">高さを広げる</button>
+          <button type="button" data-width="1" data-height="0.85">高さを狭める</button>
+        </div>
         <button type="button" class="secondary" id="editCrop" aria-pressed="false">切り抜き位置を修正</button>
         <button type="button" class="secondary" id="enlargeCrop">枠を広げる</button>
         <button type="button" class="secondary" id="shrinkCrop">枠を狭める</button>
         <p class="muted" id="cropEditHint" hidden>画像を動かすと、表示する切り抜き範囲が変わります。</p>
       </div>
       ${c.reviewContext&&box?'<button type="button" class="secondary" id="toggleReviewContext" aria-pressed="false">事件行全体を見る</button>':''}
-      ${c.regionReview?.includes(col)?'<p class="muted">切り抜き範囲の確認が必要です。事件行全体や原本で文字を確認できます。</p>':''}
+      ${cropError&&!c.manualCrops?.[j] ? `<p class="muted" role="status">${col==='E'?'事件番号の検出エラー':'切り抜き範囲の検出エラー'}。原本を確認し、必要な範囲を指定してください。</p>` :
+        col==='E'&&c.docketTextReview ? '<p class="muted" role="status">事件番号の読み取りを確認してください。</p>' :
+        c.regionReview?.includes(col)&&!c.manualCrops?.[j] ? '<p class="muted">切り抜き範囲の確認が必要です。事件行全体や原本で文字を確認できます。</p>' : ''}
       <div id="cropMissing" class="cropMissing">
         <span id="cropMessage">
         ${!photo
@@ -1077,6 +1270,31 @@ function render(){
     </section>`;
 
   showCrop(item,false,context);
+  if(data[pi].manualReview || cropError){
+    const capture=document.createElement('button');
+    capture.type='button';
+    capture.className='secondary';
+    capture.textContent='表示範囲を切り抜きに設定';
+    $('singleCrop')?.after(capture);
+    capture.onclick=()=>{
+      const canvas=$('singleCrop');
+      const [x,y,w,h]=(canvas?.dataset.sourceView || '').split(',').map(Number);
+      const [width,height]=(canvas?.dataset.imageSize || '').split(',').map(Number);
+      if(![x,y,w,h,width,height].every(Number.isFinite)||!width||!height)return;
+      const left=Math.max(0,x),top=Math.max(0,y);
+      const right=Math.min(width,x+w),bottom=Math.min(height,y+h);
+      if(right<=left || bottom<=top)return;
+      if(!confirm('現在表示している範囲を、この項目の切り抜きとして保存しますか？'))return;
+      c.manualCrops ??= [];
+      c.manualCrops[j]=[left/width,top/height,(right-left)/width,(bottom-top)/height];
+      delete moved[moveId(item)];
+      c.status[j]=0;
+      data[pi].manualComplete=false;
+      reportConfirmation(0);
+      save();
+      render();
+    };
+  }
   const toggle=$('toggleReviewContext');
   if(toggle)toggle.onclick=()=>{
     context=!context;
@@ -1137,6 +1355,7 @@ function render(){
       if($('openOriginal')!==button)return;
       if(fullPreviewURL)URL.revokeObjectURL(fullPreviewURL);
       fullPreviewURL=URL.createObjectURL(preview.blob);
+      $('originalCandidateBox').hidden=true;
       $('originalPhoto').src=fullPreviewURL;
       $('originalModal').classList.remove('hidden');
       document.body.classList.add('originalOpen');
@@ -1159,12 +1378,13 @@ function render(){
       photo:pi,row:ci,field:col,source:sources[pi],text:c.values[j],crop:box,
       observedAt:status!==0 ? c.reviewTimes?.[j] || Date.now() : Date.now(),
       status, skipped:Boolean(skipType(c,j)),previewCrop:adjustedTrainingCrop(adjusted,offset,Boolean(exactReviewCrop(c,col)||c.manualCrops?.[j]))||c.manualCrops?.[j],
-      issue:!box?'no_region':c.manualCrops?.[j]||(offset||[]).some(value=>value!==0)?'crop_moved':
+      issue:c.manualCrops?.[j]||(offset||[]).some(value=>value!==0)?'crop_moved':!box?'no_region':
         c.regionReview?.includes(col)||c.contextReview?.[j]?'preview_unavailable':
         !canvas||canvas.classList.contains('hidden')?'preview_unavailable':null
     }}));
   }
   $('singleCrop')?.closest('.singleCard').addEventListener('courtcut-preview-moved',()=>{
+    if(data[pi].manualReview)data[pi].manualComplete=false;
     if(c.status[j]!==0){
       c.status[j]=0;
       c.reviewTimes ??= [];
@@ -1175,6 +1395,7 @@ function render(){
     }
   });
   $('singleText').addEventListener('input',e=>{
+    if(data[pi].manualReview)data[pi].manualComplete=false;
     c.values[j]=e.target.value;
     c.status[j]=0;
     reportConfirmation(0);
@@ -1189,6 +1410,7 @@ function render(){
   });
 
   function mark(s){
+    if(data[pi].manualReview && s===2)data[pi].manualComplete=false;
     c.contextReview ??= [];
     const current=cropViewport?.caseData===c && cropViewport?.field===j && cropViewport.view;
     const canvas=$('singleCrop');
@@ -1287,6 +1509,10 @@ async function loadReviewJSON(file, photoIndices, append=false, replaceSkipped=f
 
       /* 同じJSONを再読み込みしても確認済み判定を初期化しない。 */
       const sourceId=await reviewSourceId(item);
+      if(item.manualReview===true){
+        data[index].manualReview=true;
+        if(Array.isArray(item.layoutCandidates))data[index].layoutCandidates=item.layoutCandidates;
+      }
 
       if(data[index].cases.length){
         if(sources[index]===sourceId){
@@ -1325,6 +1551,9 @@ async function loadReviewJSON(file, photoIndices, append=false, replaceSkipped=f
         if(Array.isArray(entry.reviewCandidates)){
           caseData.candidates=entry.reviewCandidates.filter(field=>cols.includes(field));
         }
+        if(entry.cropErrors)caseData.cropErrors=Object.fromEntries(cols.filter(field=>Array.isArray(entry.cropErrors[field])&&entry.cropErrors[field].length)
+          .map(field=>[field,entry.cropErrors[field]]));
+        if(entry.docketTextReview===true)caseData.docketTextReview=true;
         const context=entry.reviewContext;
         if(Array.isArray(context)&&context.length===4&&context.every(v=>Number.isFinite(v)&&v>=0)
            &&context[2]>0&&context[3]>0&&context[0]+context[2]<=1&&context[1]+context[3]<=1){
@@ -1362,7 +1591,7 @@ async function loadReviewJSON(file, photoIndices, append=false, replaceSkipped=f
 
     if(append){
       if(waiting || !document.body.classList.contains('reviewMode'))render();
-      else stats();
+      else {stats();renderManualTools();}
       workChanged();
       return true;
     }
@@ -1373,6 +1602,7 @@ async function loadReviewJSON(file, photoIndices, append=false, replaceSkipped=f
       '同じJSONのため保存済みの確認結果を維持しました');
     return true;
   }catch(err){
+    if(append)throw err;
     alert('JSON読み込みエラー：'+err.message);
     return false;
   }
@@ -1380,6 +1610,7 @@ async function loadReviewJSON(file, photoIndices, append=false, replaceSkipped=f
 
 $('closeOriginal').onclick=()=>{
   $('originalModal').classList.add('hidden');
+  $('originalCandidateBox').hidden=true;
   $('originalPhoto').removeAttribute('src');
   if(fullPreviewURL)URL.revokeObjectURL(fullPreviewURL);
   fullPreviewURL=null;
@@ -1688,6 +1919,10 @@ function setSheetStatus(message){
 $('sendSheet').onclick=async()=>{
   if(sending)return;
   if(streamPending){alert('次の写真を処理中です。全写真の結果が確定してから送信してください。');return;}
+  if(data.some(photo=>!photo.skippedAt&&photo.manualReview&&!photo.manualComplete)){
+    alert('手動確認が必要な写真があります。写真ごとの確認を完了してから送信してください。');
+    return;
+  }
 
   let validation;
   try{
@@ -1804,7 +2039,8 @@ window.courtCutReview = Object.freeze({
       if (!item) continue;
       const id = await reviewSourceId(item);
       const previous = indices.get(id);
-      if (previous === undefined || !snapshot.data[previous]?.cases.length) continue;
+      if (previous === undefined || !snapshot.data[previous] ||
+          (!snapshot.data[previous].cases.length && !snapshot.data[previous].manualReview)) continue;
       data[index] = snapshot.data[previous];
       crops[index] = snapshot.crops[previous] || empty();
       sources[index] = id;
@@ -1822,16 +2058,17 @@ window.courtCutReview = Object.freeze({
   setPendingRemote,
   trainingReview() {
     const observedAt=Date.now();
-    return data.flatMap((photo,pi)=>photo.skippedAt ? [skipSnapshot(pi)] : photo.cases.flatMap((row,ci)=>cols.map((field,j)=>{
+    const fields=data.flatMap((photo,pi)=>photo.skippedAt ? [skipSnapshot(pi)] : photo.cases.flatMap((row,ci)=>cols.map((field,j)=>{
       const crop=crops[pi]?.cases?.[ci]?.[j] ?? null;
       const offset=moved[pi+':'+ci+':'+j];
       const manual=row.manualCrops?.[j];
       const movedCrop=manual||offset?.some(value=>value!==0);
       return {photo:pi,row:ci,field,source:sources[pi],text:row.values[j],status:row.status[j],crop,
         observedAt:row.reviewTimes?.[j] || observedAt,previewCrop:adjustedTrainingCrop(manual||crop,offset,Boolean(exactReviewCrop(row,field)||manual))||manual,
-        skipped:Boolean(skipType(row,j)),issue:!crop?'no_region':movedCrop?'crop_moved':
+        skipped:Boolean(skipType(row,j)),issue:movedCrop?'crop_moved':!crop?'no_region':
           row.regionReview?.includes(field)||row.contextReview?.[j]||!photos[pi]?'preview_unavailable':null};
     })));
+    return fields.concat(data.map((photo,pi)=>!photo.skippedAt && panelReview(pi,photo)).filter(Boolean));
   },
   setStreamPending(value) {
     if(streamPending===value)return;
@@ -1858,6 +2095,6 @@ render();
 </script>
 <script src="traffic.js?v=1"></script>
 <script src="photo-work.js?v=1"></script>
-<script src="remote.js?v=27"></script>
+<script src="remote.js?v=29"></script>
 </body>
 </html>
