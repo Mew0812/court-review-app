@@ -48,6 +48,10 @@
   });
   const write = (key,value) => writeMany([[key,value]]);
   const persist = () => write('jobs', jobs);
+  async function discarded(job){
+    const keys=await read('discardedJobs') || [];
+    return clearing || job.discarded || keys.includes(job.name) || keys.includes(job.reviewRoot);
+  }
   const traffic = window.courtCutTraffic;
   const context = (category,job,fileBytes) => ({category,fileBytes,job:job && {
     name:job.name, created:job.created, retry:job.reviewRoot,
@@ -296,7 +300,10 @@
     const entries=[['workspace',structuredClone({source:activeSource,review:review.snapshot()})]];
     if(inputs)entries.push(['workspaceFiles',structuredClone({files:review.photoFiles(),texts:textOrder,
       type:inputType,pairs:confirmedPairs,combinedPending})]);
-    const pending=workWrites.catch(()=>{}).then(()=>writeMany(entries));
+    const source=activeSource;
+    const pending=workWrites.catch(()=>{}).then(async()=>{
+      if(!clearing && (!source || !await discarded({name:source})))await writeMany(entries);
+    });
     workWrites=pending;
     pending.catch(workError);
     return pending;
@@ -600,20 +607,66 @@
     }
     delete job.uploadError;
     await persist();
-    currentRequest = {name:job.name,hidden:false};
-    await write('currentRequest',currentRequest);
-    if(job.reviewRoot && activeSource===job.reviewRoot)review.setStreamPending(true);
+    if(!job.skipRetry){
+      currentRequest = {name:job.name,hidden:false};
+      await write('currentRequest',currentRequest);
+    }
+    if(job.reviewRoot && !job.skipRetry && activeSource===job.reviewRoot)review.setStreamPending(true);
     try {
       await uploadFiles(job);
     } catch (error) {
       if (job.phase === 'uploading') {
         job.uploadError = true;
+        if(job.skipRetry && activeSource===job.reviewRoot)review.setRetryStatus(job.positions[0]-1,'再処理の送信失敗');
         await persist();
       }
       await logJobError(job,'upload',error.message);
       showJob(job,phases.error);
     }
   }
+  async function retrySkipped(index){
+    if(!review.photoIsSkipped(index))return;
+    const owner=jobs.find(job=>job.name===activeSource && !job.discarded);
+    const saved=owner&&await readResult(owner.name);
+    const previous=saved&&JSON.parse(saved.raw).photos.find(photo=>photo.photoNumber===index+1);
+    const asset=saved?.assets[index];
+    const file=review.photoFiles()[index];
+    if(!owner || !previous || !asset || !file || asset.name!==file.name || root!==owner.root)
+      throw new RemoteError('現在のPC依頼と原本を照合できません。');
+    const hash=await hex(await file.arrayBuffer());
+    if(hash!==owner.uploaded?.[asset.key])throw new RemoteError('再処理する原本が元の依頼と一致しません。');
+    if(!token||Date.now()>=expires)await connect();
+    review.setRetryStatus(index,'再処理中');
+    try{
+      await queueFiles([file],[],'skipped:'+owner.name+':'+(index+1),
+        {reviewRoot:owner.name,positions:[index+1],skipRetry:true,mode:'ocr'});
+    }catch(error){review.setRetryStatus(index,'再処理の送信失敗');throw error;}
+  }
+
+  async function useSkippedRetry(index){
+    if(!review.photoIsSkipped(index))return;
+    const owner=jobs.find(job=>job.name===activeSource && !job.discarded);
+    const retry=owner&&jobs.find(job=>job.reviewRoot===owner.name && job.skipRetry && job.received && job.positions[0]===index+1);
+    const [saved,returned]=await Promise.all([owner&&readResult(owner.name),retry&&readResult(retry.name)]);
+    if(!saved||!returned)throw new RemoteError('端末に再処理結果がありません。');
+    if(saved.partial||!saved.sha256)throw new RemoteError('元の依頼の最終結果を受信してから、再処理結果を使ってください。');
+    const original=JSON.parse(saved.raw), next=JSON.parse(returned.raw).photos[0];
+    const i=original.photos.findIndex(photo=>photo.photoNumber===index+1);
+    if(i<0||!next||next.photoNumber!==index+1)throw new RemoteError('再処理結果の写真番号が一致しません。');
+    const snapshot=structuredClone(review.snapshot());
+    restoring=true;
+    try{
+      if(!await review.applySkippedRetry(index,original.photos[i],next))return;
+      original.photos[i]={...next,trainingJob:retry.name};
+      await workWrites.catch(()=>{});
+      await writeMany([
+        ['result:'+owner.name,cachedResult({...saved,raw:JSON.stringify(original)})],
+        ['workspace',structuredClone({source:owner.name,review:review.snapshot()})]
+      ]);
+    }catch(error){review.restore(snapshot);review.saveState();review.renderSkippedPhotos();throw error;}
+    finally{restoring=false;}
+  }
+
   async function retryFailed() {
     const original = reviewJob(visibleJob());
     const saved = original && await readResult(original.name);
@@ -828,6 +881,7 @@
     return combined;
   }
   async function useSaved(job, saved) {
+    if(await discarded(job))return;
     const previous = await read('lastReview');
     const originalFiles = review.photoFiles();
     const snapshot = review.snapshot();
@@ -878,7 +932,7 @@
 
   async function appendResult(job, saved, waiting, photo) {
     const owner=reviewJob(job);
-    if (!owner || owner.discarded) return;
+    if (!owner || await discarded(owner)) return;
     if (activeSource!==owner.name) {
       if (job !== visibleJob() || job.deferReview || document.body.classList.contains('reviewMode')) return;
       await useSaved(owner,saved);
@@ -894,10 +948,10 @@
   }
 
   async function receiveParts(job, files) {
-    if (!job.partIds?.length) return;
+    if (!job.partIds?.length || job.skipRetry) return;
     const positions=job.positions || job.assets.map((_,i)=>i+1);
     const owner=reviewJob(job);
-    if(!owner || owner.discarded)return;
+    if(!owner || await discarded(owner))return;
     const target='result:'+owner.name, receipt='parts:'+job.name;
     const received=await read(receipt) || {};
     for(const [i,position] of positions.entries()) {
@@ -925,7 +979,7 @@
   }
 
   async function queueReview(details, source=activeSource) {
-    if (!db || !source) return;
+    if (!db || !source || clearing) return;
     const job = jobs.find(item => item.name === source && item.mode === 'ocr');
     const saved = job && await read('result:' + source);
     if (!saved) return;
@@ -939,6 +993,28 @@
       if (detail.skipped || !photo?.trainingToken || !/^[a-f0-9]{64}$/.test(photo.trainingToken)) continue;
       if (!identities.has(photo)) identities.set(photo,await review.sourceId(photo));
       if (identities.get(photo)!==detail.source) continue;
+      if(detail.skip){
+        const hash=job.uploaded?.[job.assets[detail.photo]?.key];
+        if(!/^[a-f0-9]{64}$/.test(hash||''))continue;
+        const prefix=photo.trainingToken+':skip';
+        if(known[prefix]===detail.observedAt)continue;
+        // A skipped photo's queued item confirmations are replaced by crop-improvement observations.
+        for(const [key,record] of Object.entries(records))if(record.token===photo.trainingToken){delete records[key];delete known[key];}
+        const envelope={observedAt:detail.observedAt,originalSHA256:hash,job:photo.trainingJob||job.name,
+          photoNumber:photo.photoNumber,filename:photo.filename};
+        records[prefix]={root:job.root,jobName:job.name,token:photo.trainingToken,item:{...envelope,action:'photo-skip'}};
+        for(const field of detail.changes){
+          const old=photo.cases[field.row]?.[field.field];
+          if(field.text===String(old??'')&&!field.replacement)continue;
+          const key=`${prefix}:${field.row}:${field.field}`;
+          records[key]={root:job.root,jobName:job.name,token:photo.trainingToken,
+            item:{...envelope,...field,action:'photo-skip-field'}};
+        }
+        known[prefix]=detail.observedAt;
+        changed=true;
+        continue;
+      }
+      if(review.photoIsSkipped(detail.photo))continue;
       const base=photo.cases[detail.row]?.crops?.[detail.field] ?? null;
       const confirmed=detail.status===1 && !detail.issue && base &&
         JSON.stringify(base)===JSON.stringify(detail.crop) && detail.text.trim();
@@ -1067,10 +1143,10 @@
         await write('trainingTransfers',batches);
       }
     }
-    if (!allowUpload || root!==folder) return;
+    if (!allowUpload || root!==folder || clearing) return;
     let checked=false;
     for (let count=0;count<8;count++) {
-      if (root!==folder) return;
+      if (root!==folder || clearing) return;
       const unsent=Object.entries(batches).find(([hash,batch])=>batch.root===folder && !batch.savedAt &&
         !files.has(getBatchName(hash)) && (!batch.sentAt || Date.now()-batch.sentAt>60000));
       let hash,batch;
@@ -1171,7 +1247,8 @@
         throw new RemoteError('受信した結合JSONの形式が不正です。');
       }
       validate(payload, job.assets, job.positions);
-      const previous=saved?.partial ? saved : job.reviewRoot && await read('result:'+job.reviewRoot);
+      if(await discarded(job))return;
+      const previous=job.skipRetry ? null : saved?.partial ? saved : job.reviewRoot && await read('result:'+job.reviewRoot);
       if(previous){
         const current=new Map(payload.photos.map(photo=>[photo.photoNumber,photo]));
         for(const photo of JSON.parse(previous.raw).photos){
@@ -1184,6 +1261,17 @@
       }
       saved = {raw, result:status.result, sha256:status.sha256, assets:job.assets};
       await write('result:' + job.name, cachedResult(saved));
+    }
+    if(await discarded(job))return;
+    if(job.skipRetry){
+      const result=JSON.parse(saved.raw);
+      job.received=true;
+      await persist();
+      if(activeSource===job.reviewRoot)review.setRetryStatus(job.positions[0]-1,
+        result.photos.length?'再処理結果あり':'再処理に失敗しました');
+      try{await control(job,{attempt:job.attempt,ack:status.sha256});}
+      catch(error){if(error.status!==404)throw error;}
+      return;
     }
     if (!job.received) {
       for (const {photoNumber,reason} of outcome(JSON.parse(saved.raw)).failed) {
@@ -1269,6 +1357,7 @@
   }
   async function pollJob(job, children) {
     try {
+      if(await discarded(job))return;
       if (job.retryAttempt) { await retryControl(job); return; }
       const folder = children.find(file => file.id === job.ids[0]);
       if (!folder) {
@@ -1319,6 +1408,7 @@
           receiving = false;
         }
       } else if (status.phase === 'error') {
+        if(job.skipRetry && activeSource===job.reviewRoot)review.setRetryStatus(job.positions[0]-1,'再処理に失敗しました');
         if(activeSource===reviewJob(job)?.name)review.setStreamPending(false);
         if (status.error) await logJobError(job,'pc',status.error);
         showFailure(job);
@@ -1394,16 +1484,18 @@
         sendError(error);
       }
     };
-    jobs = await read('jobs') || [];
+    const discarded=new Set(await read('discardedJobs') || []);
+    jobs = (await read('jobs') || []).filter(job=>!job.discarded && !discarded.has(job.name) && !discarded.has(job.reviewRoot));
     const config = await read('config') || {};
     root = config.root || '';
     el('remoteFolder').value = root;
     el('remoteClient').value = config.client || '';
     const lastReview = await read('lastReview');
     const previous = await read('currentRequest');
-    const migrated = jobs.find(job => job.root === root &&
+    const migrated = jobs.find(job => !job.skipRetry && job.root === root &&
       (activePhases.includes(job.phase) || (lastReview && (job.reviewRoot || job.name) === lastReview)));
-    currentRequest = previous || (migrated && {name:migrated.name,hidden:false}) || null;
+    currentRequest = (previous && jobs.some(job=>job.name===previous.name) ? previous : null) ||
+      (migrated && {name:migrated.name,hidden:false}) || null;
     const showDriveError = error => errorText(error, showDrive);
     const refreshResult=async()=>{
       if(!token || Date.now()>=expires)await connect();
@@ -1445,9 +1537,9 @@
     window.docStudioImageDiagnostic=logImageDiagnostic;
     const workspace=await read('workspace');
     const inputs=await read('workspaceFiles');
-    const saved = lastReview && await readResult(lastReview);
+    const saved = lastReview && !discarded.has(lastReview) && await readResult(lastReview);
     restoring=true;
-    if(inputs && workspace){
+    if(inputs && workspace && !discarded.has(workspace.source)){
       textOrder=inputs.texts;inputType=inputs.type;confirmedPairs=inputs.pairs;
       combinedPending=Boolean(inputs.combinedPending);
       activeSource=workspace.source;
@@ -1507,7 +1599,9 @@
       return originals;
     };
     document.addEventListener('courtcut-work-changed',()=>saveWork().catch(workError));
-    document.addEventListener('courtcut-review-cleared',()=>clearWork().catch(workError));
+    window.courtCutClearWork=clearWork;
+    window.courtCutRetrySkipped=index=>run(()=>retrySkipped(index))();
+    window.courtCutUseSkipRetry=index=>run(()=>useSkippedRetry(index),error=>alert(error.message))();
     await saveWork(true);
     await queueReviewSnapshot().catch(error=>errorText(error,showDrive));
     const job = visibleJob();
@@ -1521,28 +1615,33 @@
   }
 
   async function clearWork(){
+    if(!workReady || busy || clearing)throw new RemoteError('処理中です。完了後にもう一度お試しください。');
     clearing=true;
-    const source=activeSource;
-    const current=reviewJob(visibleJob());
-    const roots=new Set([source,current?.name].filter(Boolean));
-    const cleared=jobs.filter(job=>roots.has(job.reviewRoot||job.name));
-    for(const job of cleared)job.discarded=true;
-    activeSource=null;
-    currentRequest=null;
-    textOrder=[];inputType='';confirmedPairs={};combinedPending=false;
-    syncPhotos();show('');hidePhotoProgress();renderInputOrder();
+    const current=reviewJob(currentJob());
+    const roots=new Set([activeSource,current?.name].filter(Boolean));
+    const discarded=jobs.filter(job=>roots.has(job.reviewRoot||job.name));
+    const names=new Set([...roots,...discarded.map(job=>job.name)]);
+    for(const job of discarded)job.discarded=true;
     try{
+      await activePoll?.catch(()=>{});
+      await activeTraining?.catch(()=>{});
       await confirmations.catch(()=>{});
       await workWrites.catch(()=>{});
-      jobs=jobs.filter(job=>!job.discarded);
+      const [pending,transfers,known,previous]=await Promise.all(['trainingPending','trainingTransfers','trainingKnown','discardedJobs'].map(read));
+      const clean=window.DocStudioPhotoWork.discardEntries(pending||{},transfers||{},known||{},names);
       const keys=new Set(['workspace','workspaceFiles','review:manual']);
-      for(const name of [...roots,...cleared.map(job=>job.name)]){
-        for(const prefix of ['result:','parts:','review:']) keys.add(prefix+name);
-      }
-      await writeMany([...Array.from(keys,key=>[key,undefined]),['jobs',jobs],['lastReview',null],['currentRequest',null]]);
-    }finally{
-      clearing=false;updateSendButton();
-    }
+      for(const name of names)for(const prefix of ['result:','parts:','review:'])keys.add(prefix+name);
+      const kept=jobs.filter(job=>!job.discarded);
+      await writeMany([...Array.from(keys,key=>[key,undefined]),['jobs',kept],['lastReview',null],['currentRequest',null],
+        ['discardedJobs',[...new Set([...(previous||[]),...names])]],['trainingPending',clean.pending],
+        ['trainingTransfers',clean.transfers],['trainingKnown',clean.known]]);
+      jobs=kept; activeSource=null; currentRequest=null;
+      textOrder=[];inputType='';confirmedPairs={};combinedPending=false;
+      review.resetInputs();
+      syncPhotos();show('');hidePhotoProgress();renderInputOrder();
+    }catch(error){for(const job of discarded)delete job.discarded;throw error;}
+    finally{clearing=false;updateSendButton();}
   }
+
   start().catch(errorText);
 })(window.courtCutReview);

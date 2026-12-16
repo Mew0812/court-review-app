@@ -2,7 +2,7 @@
 <!doctype html>
 <html lang="ja">
 <head>
-<meta name="docstudio-release" content="2026.12.12.1">
+<meta name="docstudio-release" content="2026.12.16.1">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DocStudio Review</title>
@@ -313,6 +313,12 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
   <div class="progress"><div id="progress"></div></div>
   <div class="toolbar mainFooter">
     <button class="secondary" id="clear">この端末の入力を消去</button>
+    <details id="skippedPhotos" hidden><summary id="skippedCount">スキップした写真</summary><div id="skippedList"></div></details>
+    <dialog id="discardDialog" aria-labelledby="discardQuestion">
+      <p id="discardQuestion"></p><form method="dialog" class="toolbar">
+        <button class="secondary" value="cancel" autofocus>キャンセル</button><button value="delete">削除する</button>
+      </form>
+    </dialog>
     <button class="secondary iconButton" id="openSettings" type="button" aria-label="設定" aria-controls="settingsView">
       <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
         <path d="M10 3h4l.5 2.3 1.5.9 2.2-.7 2 3.4-1.7 1.6v1.8l1.7 1.6-2 3.4-2.2-.7-1.5.9-.5 2.3h-4l-.5-2.3-1.5-.9-2.2.7-2-3.4 1.7-1.6v-1.8L3.8 8.9l2-3.4 2.2.7 1.5-.9L10 3z" transform="translate(0 1)"/>
@@ -547,6 +553,7 @@ function skipType(c,j){
 function stats(){
   let total=0,done=0,ok=0,again=0;
   data.forEach(p=>{
+    if(p.skippedAt)return;
     p.cases.forEach(c=>{
       c.status.forEach((s,j)=>{
         if(skipType(c,j))return;
@@ -573,7 +580,7 @@ function allItems(){
   const order=new Set([...arrival,...data.keys()]);
   for(const pi of order){
     const p=data[pi];
-    if(!p)continue;
+    if(!p || p.skippedAt)continue;
     p.cases.forEach((c,ci)=>{
       cols.forEach((col,j)=>{
         if(!skipType(c,j)&&(!onlyRecheck||c.status[j]===2)){
@@ -944,6 +951,7 @@ function render(){
   releaseCropImage();
   releaseCropImage=()=>{};
   stats();
+  renderSkippedPhotos();
   workChanged();
 
   const items=allItems();
@@ -979,9 +987,9 @@ function render(){
         <h2>${streamPending?'次の写真を処理中':fullyReviewed
           ?(pendingRemote.length
             ?`受信済みの項目をすべて確認しました。未処理の写真が${pendingRemote.length}枚あります。`
-            :'すべての項目を確認しました')
+            :data.some(p=>p.skippedAt)?'スキップした写真を除く確認が終了しました':'すべての項目を確認しました')
           :onlyRecheck?'再チェック対象の確認が終了しました'
-          :'すべての項目を表示しました'}</h2>
+          :data.some(p=>p.skippedAt)?'表示できる写真の確認が終了しました':'すべての項目を表示しました'}</h2>
         <p>確認結果は保存されています。</p>
         <div class="toolbar" style="justify-content:center">
           ${streamPending?'':fullyReviewed
@@ -1135,6 +1143,14 @@ function render(){
     }catch{toast('端末の原本を読み出せませんでした。');}
   };
 
+  const skipButton=document.createElement('button');
+  skipButton.type='button';
+  skipButton.className='secondary';
+  skipButton.id='skipCurrentPhoto';
+  skipButton.textContent='この写真をスキップ';
+  $('markAgain').parentElement.append(skipButton);
+  skipButton.onclick=()=>skipCurrentPhoto(pi);
+
   function reportConfirmation(status){
     const offset=moved[moveId(item)];
     const canvas=$('singleCrop');
@@ -1233,7 +1249,7 @@ function loadPhotoFiles(files, preserve=false){
   toast(`${files.length}枚の写真を読み込みました。未確認：${remaining}項目`);
 }
 
-async function loadReviewJSON(file, photoIndices, append=false){
+async function loadReviewJSON(file, photoIndices, append=false, replaceSkipped=false){
   try{
     const raw=await file.text();
     const payload=JSON.parse(raw);
@@ -1285,7 +1301,7 @@ async function loadReviewJSON(file, photoIndices, append=false){
           continue;
         }
         if(append)throw Error('既に確認中の写真に異なる結果が届きました。');
-        if(!confirm(
+        if(!(replaceSkipped && data[index].skippedAt) && !confirm(
           `写真 ${index+1} には保存済みの確認結果があります。\n`+
           '別のJSONで上書きすると、その写真の確認結果が消えます。\n'+
           '上書きしますか？（キャンセルで保存結果を維持）'
@@ -1383,44 +1399,138 @@ $('rechecks').onclick=()=>{
   cursor=0;
   render();
 };
+function resetInputs(){
+  data=[]; crops=[]; moved={}; sources={}; arrival=[]; streamPending=false;
+  photos.forEach(photo=>{if(photo.url)URL.revokeObjectURL(photo.url);});
+  photos=[];
+  for(const key of [KEY,CROPS_KEY,MOVE_KEY,SOURCE_KEY,PENDING_REMOTE_KEY])localStorage.removeItem(key);
+  pendingRemote=[]; page=cursor=0; onlyRecheck=false;
+  document.body.classList.remove('reviewMode');
+  render();
+}
+
+function confirmDiscard(pending){
+  const dialog=$('discardDialog');
+  const message=pending
+    ?'未送信のデータが残っています。削除すると、未送信の確認結果や修正内容が失われます。本当に削除しますか？'
+    :'現在の原本写真、JSON、文字と判定をこの端末から消去しますか？';
+  if(typeof dialog.showModal!=='function')return Promise.resolve(confirm(message));
+  $('discardQuestion').textContent=message;
+  dialog.returnValue='cancel';
+  return new Promise(resolve=>{
+    dialog.addEventListener('close',()=>resolve(dialog.returnValue==='delete'),{once:true});
+    dialog.showModal();
+  });
+}
+
 $('clear').onclick=async()=>{
-  if(sending)return;
+  if(sending||$('discardDialog').open)return;
   try{
-    if(!window.courtCutCheckTrainingBeforeClear)throw Error();
-    if(await window.courtCutCheckTrainingBeforeClear()){
-      alert('PCへの保存が確認できていない学習データがあります。設定の「学習データの送信状況」で確認し、PCへの保存が完了してから入力を消去してください。');
-      return;
-    }
-  }catch{
-    alert('学習データの保存状況を確認できなかったため、入力を消去できません。アプリを開き直して確認してください。');
-    return;
-  }
-  if(sending)return;
-  if(confirm(
-    '現在の原本写真、JSON、文字と判定をこの端末から消去しますか？'
-  )){
-    data=[];
-    crops=[];
-    moved={};
-    sources={};
-    arrival=[];
-    streamPending=false;
-    photos.forEach(photo=>URL.revokeObjectURL(photo.url));
-    photos=[];
-
-    localStorage.removeItem(KEY);
-    localStorage.removeItem(CROPS_KEY);
-    localStorage.removeItem(MOVE_KEY);
-    localStorage.removeItem(SOURCE_KEY);
-    localStorage.removeItem(PENDING_REMOTE_KEY);
-    pendingRemote=[];
-    document.dispatchEvent(new Event('courtcut-review-cleared'));
-
-    page=0;
-    cursor=0;
-    render();
-  }
+    if(!window.courtCutClearWork)throw Error('端末データを準備中です。');
+    const pending=await window.courtCutCheckTrainingBeforeClear();
+    if(!$('discardDialog').open && await confirmDiscard(pending) && !sending)await window.courtCutClearWork();
+  }catch(error){alert(error.message||'端末の入力を削除できませんでした。');}
 };
+
+function skipSnapshot(pi){
+  const photo=data[pi];
+  const changes=[];
+  photo.cases.forEach((row,ci)=>cols.forEach((field,j)=>{
+    const box=crops[pi]?.cases?.[ci]?.[j] ?? null;
+    const manual=row.manualCrops?.[j];
+    const offset=moved[`${pi}:${ci}:${j}`];
+    const replacement=adjustedTrainingCrop(manual||box,offset,Boolean(manual||exactReviewCrop(row,field)))||manual||null;
+    changes.push({row:ci,field,text:row.values[j].slice(0,400),status:row.status[j],replacement});
+  }));
+  return {photo:pi,source:sources[pi],skip:true,status:1,observedAt:photo.skippedAt,changes};
+}
+
+function skipCurrentPhoto(pi){
+  if(sending||data[pi]?.skippedAt||!confirm('この写真の残りの確認を保留します。この写真はスプレッドシートに送信されません。スキップしますか？'))return;
+  const next=allItems().slice(cursor+1).find(item=>item.pi!==pi);
+  data[pi].skippedAt=Date.now();
+  cursor=next ? allItems().findIndex(item=>item.pi===next.pi&&item.ci===next.ci&&item.j===next.j) : allItems().length;
+  save();
+  render();
+  document.dispatchEvent(new CustomEvent('courtcut-review-field',{detail:skipSnapshot(pi)}));
+}
+
+function resumeSkipped(pi){
+  if(sending||!data[pi]?.skippedAt)return;
+  delete data[pi].skippedAt;
+  onlyRecheck=false;
+  const items=allItems();
+  cursor=items.findIndex(item=>item.pi===pi&&item.c.status[item.j]!==1);
+  if(cursor<0)cursor=items.findIndex(item=>item.pi===pi);
+  if(cursor<0)cursor=0;
+  save();
+  document.body.classList.add('reviewMode');
+  render();
+}
+
+async function showSkippedOriginal(pi){
+  const file=photos[pi]?.file;
+  if(!file)return toast('端末に原本がありません。');
+  try{
+    const preview=await reviewPreview(file);
+    if(photos[pi]?.file!==file)return;
+    if(fullPreviewURL)URL.revokeObjectURL(fullPreviewURL);
+    fullPreviewURL=URL.createObjectURL(preview.blob);
+    $('originalPhoto').src=fullPreviewURL;
+    $('originalModal').classList.remove('hidden');
+    document.body.classList.add('originalOpen');
+  }catch{toast('原本を読み込めませんでした。');}
+}
+
+function renderSkippedPhotos(){
+  const skipped=data.map((photo,index)=>({photo,index})).filter(item=>item.photo.skippedAt);
+  $('skippedPhotos').hidden=!skipped.length;
+  $('skippedCount').textContent=`スキップした写真（${skipped.length}枚）`;
+  $('skippedList').replaceChildren(...skipped.map(({photo,index})=>{
+    const section=document.createElement('section');
+    const title=document.createElement('p');
+    title.textContent=`${index+1}枚目 ${photos[index]?.name||''} ${photo.retryStatus||''}`;
+    section.append(title);
+    const button=(text,action)=>{
+      const item=document.createElement('button');
+      item.type='button';item.className='secondary';item.textContent=text;
+      item.onclick=action;section.append(item);
+    };
+    button('原本写真を確認',()=>showSkippedOriginal(index));
+    button('スキップ解除',()=>{if(!sending){delete photo.skippedAt;save();render();}});
+    button('確認を再開',()=>resumeSkipped(index));
+    if(photo.retryStatus==='再処理結果あり')button('再処理結果を使う',()=>window.courtCutUseSkipRetry?.(index));
+    else if(photo.retryStatus!=='再処理中')button('この写真だけ再処理',()=>{
+      if(confirm('この写真の原本だけをPCに送って再処理しますか？'))window.courtCutRetrySkipped?.(index);
+    });
+    return section;
+  }));
+}
+
+async function applySkippedRetry(index,previous,next){
+  const photo=data[index];
+  if(!photo?.skippedAt||!next?.cases.length)return false;
+  const oldMoves={...moved}, priorRows=photo.cases.slice(), marked=photo.skippedAt;
+  const plan=window.DocStudioPhotoWork.plan(previous.cases,next.cases,photo.cases,crops[index]?.cases,oldMoves,index,cols);
+  if(!plan)throw Error('以前の修正を新しい事件行に安全に対応させられません。元の結果と修正を保持しました。');
+  if(!await loadReviewJSON(new File([JSON.stringify({version:1,photos:[next]})],'retry.json'),[index],false,true))return false;
+  for(const [oldRow,newRow] of plan){
+    const old=priorRows[oldRow], row=data[index].cases[newRow];
+    for(const [j,col] of cols.entries()){
+      const key=`${index}:${oldRow}:${j}`, adjusted=old.manualCrops?.[j]||adjustedTrainingCrop(old.baseCrops?.[j]||previous.cases[oldRow].crops?.[col],oldMoves[key],exactReviewCrop(old,col));
+      if(adjusted){row.manualCrops ||= {}; row.manualCrops[j]=adjusted;}
+      if(old.status[j]||old.values[j]!==String(previous.cases[oldRow][col]??'')){
+        row.values[j]=old.values[j];row.status[j]=old.status[j];row.reviewTimes ||= {};
+        row.reviewTimes[j]=old.reviewTimes?.[j]||Date.now();
+      }
+    }
+  }
+  data[index].skippedAt=marked;
+  delete data[index].retryStatus;
+  save();saveCrops();saveMoves();saveSources();
+  render();
+  return true;
+}
 
 /* CSV保存 */
 $('download').onclick=()=>{
@@ -1537,6 +1647,7 @@ function validateBeforeSend(){
 
   for(let i=0;i<data.length;i++){
     const p=data[i];
+    if(p.skippedAt)continue;
     const ready=[];
     for(const c of p.cases){
       if(!Array.isArray(c.values)||c.values.length!==5||
@@ -1587,6 +1698,7 @@ $('sendSheet').onclick=async()=>{
   }
 
   if(!confirm(
+    (data.some(photo=>photo.skippedAt)?`スキップした写真${data.filter(photo=>photo.skippedAt).length}枚は送信しません。\n\n`:'')+
     (pendingRemote.length
       ? `未処理の写真が${pendingRemote.length}枚あります（${pendingRemote.map(number=>`${number}枚目`).join('、')}）。この写真は今回の送信に含まれません。\n\n`
       : '')+
@@ -1652,6 +1764,12 @@ function reviewSourceId(item) {
 }
 
 window.courtCutReview = Object.freeze({
+  resetInputs,
+  renderSkippedPhotos,
+  photoIsSkipped: index => Boolean(data[index]?.skippedAt),
+  setRetryStatus(index,status){if(data[index]?.skippedAt){data[index].retryStatus=status;save();renderSkippedPhotos();}},
+  applySkippedRetry,
+  skipSnapshot,
   coverage() {
     let slots=0, company=0, criminal=0, photosWithResults=0, missing=0;
     for(const [pi,photo] of data.entries()){
@@ -1704,7 +1822,7 @@ window.courtCutReview = Object.freeze({
   setPendingRemote,
   trainingReview() {
     const observedAt=Date.now();
-    return data.flatMap((photo,pi)=>photo.cases.flatMap((row,ci)=>cols.map((field,j)=>{
+    return data.flatMap((photo,pi)=>photo.skippedAt ? [skipSnapshot(pi)] : photo.cases.flatMap((row,ci)=>cols.map((field,j)=>{
       const crop=crops[pi]?.cases?.[ci]?.[j] ?? null;
       const offset=moved[pi+':'+ci+':'+j];
       const manual=row.manualCrops?.[j];
@@ -1739,6 +1857,7 @@ render();
 })();
 </script>
 <script src="traffic.js?v=1"></script>
-<script src="remote.js?v=21"></script>
+<script src="photo-work.js?v=1"></script>
+<script src="remote.js?v=26"></script>
 </body>
 </html>
