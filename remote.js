@@ -221,6 +221,13 @@
     el('remotePhotoStates').replaceChildren(...rows.map(({p,asset,label,detail})=>{
       const li=document.createElement('li');
       li.textContent=p+'枚目　'+asset.name+' ／ '+label+(detail?'（'+detail+'）':'');
+      if(manual.has(p)&&received.has(p)){
+        const b=document.createElement('button');b.type='button';b.className='secondary';
+        const active=()=>activeSource===owner.name&&review.photoFiles()[p-1]?.name===asset.name;
+        b.textContent=li.textContent+(active()?' ／ '+review.manualReason(p-1):'');
+        b.onclick=()=>{if(!active())return alert('該当する依頼の確認データを開いてください。');review.openManual(p-1)};
+        li.replaceChildren(b);
+      }
       return li;
     }));
   }
