@@ -1963,8 +1963,10 @@
       const q=next.data[i];
       requireBackup(p.cases.length===q.cases.length&&eq(p.selectedPanel,q.selectedPanel)&&eq(prev.crops[i],next.crops[i]),'帳票・行数・元座標が異なるため保留しました');
       if((p.skippedAt||p.manualComplete)&&!eq(p,q))conflicts++;
+      if(!eq(p.rowHistory||[],q.rowHistory||[]))conflicts++;
       for(const [k,c] of p.cases.entries()){
         const n=q.cases[k];
+        if((c.removedAt||n.removedAt)&&!eq(c,n))conflicts++;
         requireBackup(!!c.addedManually===!!n.addedManually&&eq(c.reviewContext,n.reviewContext)&&(!c.addedManually||eq(c,n)),'手動行または事件の対応が不明です');
         for(let j=0;j<5;j++){
           const edited=c.status[j]||c.manualCrops?.[j]||c.reviewTimes?.[j]||c.originalChecks?.[j]!=null;
