@@ -53,64 +53,6 @@
     const keys=await read('discardedJobs') || [];
     return clearing || job.discarded || keys.includes(job.name) || keys.includes(job.reviewRoot);
   }
-  const traffic = window.courtCutTraffic;
-  const context = (category,job,fileBytes) => ({category,fileBytes,job:job && {
-    name:job.name, created:job.created, retry:job.reviewRoot,
-    count:job.assets?.filter(asset => asset.key.startsWith('photo-')).length || 0
-  }});
-  function recordTraffic(scope, delta) {
-    return new Promise((resolve, reject) => {
-      const transaction = db.transaction('state','readwrite');
-      const store = transaction.objectStore('state');
-      const request = store.get('traffic');
-      request.onsuccess = () => store.put(traffic.accumulate(request.result || {},scope,delta),'traffic');
-      transaction.oncomplete = resolve;
-      transaction.onabort = transaction.onerror = () => reject(transaction.error);
-    });
-  }
-  function track(scope, body, response) {
-    if (!traffic || !db) return;
-    traffic.measure(scope,body,response,recordTraffic).then(() => {
-      if (!el('settingsView').hidden) return renderTraffic();
-    }).catch(() => {
-      el('trafficError').hidden=false;
-    });
-  }
-  async function renderTraffic() {
-    const state = await read('traffic') || {};
-    const menu = el('trafficJob');
-    const selected=menu.value;
-    const ids=Object.keys(state).filter(id => id !== 'common').sort((a,b) => state[b].created-state[a].created);
-    const options=ids.map(id => {
-      const item=state[id];
-      const date=new Date(item.created).toLocaleString('ja-JP',{hour12:false});
-      return new Option(`${date} ／ ${item.count}枚${item.retry?'（再処理）':''}`,id);
-    });
-    menu.replaceChildren(...options,new Option('アプリ共通・依頼を特定できない通信','common'));
-    menu.value=selected && (selected==='common' || ids.includes(selected)) ? selected : ids[0] || 'common';
-    const {items,totals}=traffic.details(state[menu.value]);
-    const size=traffic.format;
-    el('trafficTotals').textContent= items.length ?
-      `送信 ${size(totals.up)} ／ 受信 ${size(totals.down)} ／ 合計 ${size(totals.up+totals.down)}` : '記録はまだありません。';
-    el('trafficDetails').replaceChildren(...items.flatMap(([label,value]) => {
-      const term=document.createElement('dt'), description=document.createElement('dd');
-      term.textContent=label;
-      description.textContent=value;
-      return [term,description];
-    }));
-    el('trafficUncertain').textContent=totals.uncertain ?
-      `計測できなかった通信 ${totals.uncertain}件（不明な送信本文の上限 ${size(totals.uncertainUp)}）。` : '';
-  }
-  async function recordSheet({sources,up,down,ok}) {
-    const name = await read('lastReview');
-    const candidate = jobs.find(job => job.name === name);
-    const saved=candidate && await read('result:' + name);
-    const eligible = new Set(saved ? await Promise.all(JSON.parse(saved.raw).photos.map(review.sourceId)) : []);
-    const job = sources.length && sources.every(source => eligible.has(source)) ? candidate : undefined;
-    await recordTraffic(context('sheet',job), ok && down !== null ? {up,down} :
-      {up:ok?up:0,down:down || 0,uncertain:1,uncertainUp:ok?0:up});
-    if (!el('settingsView').hidden) await renderTraffic();
-  }
   const currentJob = () => jobs.find(job => job.name === currentRequest?.name);
   const visibleJob = () => currentRequest?.hidden ? undefined : currentJob();
   const reviewJob = job => job && jobs.find(item => item.name === (job.reviewRoot || job.name));
@@ -296,13 +238,13 @@
 
   async function requireImageConnection() {
     if(!token || Date.now()>=expires)await connect();
-    const folder=root, scope=context('heartbeat');
-    await checkRoot(folder,scope);
-    const children=await list(folder,scope);
+    const folder=root;
+    await checkRoot(folder);
+    const children=await list(folder);
     const heartbeat=children.find(file=>file.name==='heartbeat.json');
-    const status=heartbeat ? await (await media(heartbeat.id,scope)).json() : {};
+    const status=heartbeat ? await (await media(heartbeat.id)).json() : {};
     if(status.imageRecovery!==true)throw new RemoteError('PCで原本復元・診断の受信機能を確認できません。');
-    return {folder,children,scope};
+    return {folder,children};
   }
 
   async function repairPhoto(index,source,origin,file) {
@@ -316,7 +258,7 @@
     }
     let transfer=[];
     if(origin==='drive'){
-      const {folder,children,scope}=await requireImageConnection();
+      const {folder,children}=await requireImageConnection();
       if(folder!==bound.job.root)throw new RemoteError('現在接続中のフォルダと元の処理依頼のフォルダが一致しません。');
       const requestName='image-request-'+expected+'.json';
       const request=children.find(item=>item.name===requestName);
@@ -329,11 +271,11 @@
           throw new RemoteError('PC保存済み原本との対応を確認できません。同じ原本を選び直してください。');
         }
         if(!request)await create({name:requestName,parents:[folder],mimeType:'application/json'},
-          object({version:1,sha256:expected,token:bound.photo.trainingToken}),scope);
+          object({version:1,sha256:expected,token:bound.photo.trainingToken}));
         throw new RemoteError('PCに取得を依頼しました。少し待ってから、もう一度「PCから原本を取得」を押してください。');
       }
-      file=await (await media(response.id,scope)).blob();
-      transfer=[request,response].filter(Boolean).map(item=>({id:item.id,scope}));
+      file=await (await media(response.id)).blob();
+      transfer=[request,response].filter(Boolean).map(item=>({id:item.id}));
     }
     if(!await matches(file,asset,expected)){
       throw new RemoteError('原本のサイズまたはハッシュが一致しません。元の原本を選んでください。');
@@ -347,8 +289,8 @@
     syncPhotos();
     await saveWork(true);
     await persist();
-    for(const {id,scope} of transfer){
-      try{await call(api,'/files/'+id,{}, {method:'DELETE'},scope);}
+    for(const {id} of transfer){
+      try{await call(api,'/files/'+id,{}, {method:'DELETE'});}
       catch(error){if(error.status!==404)throw error;}
     }
     return restored;
@@ -460,7 +402,7 @@
       }
       const id=job.ids?.[4+i];
       if(current()&&id&&token&&Date.now()<expires){
-        const f=await (await media(id,context('photo',job))).blob();
+        const f=await (await media(id)).blob();
         if(await matches(f,asset,sha)&&current())return Boolean(await repairPhoto(i,src,'file',f));
       }
       return false;
@@ -614,7 +556,7 @@
     if (recordJobError(job,source,message)) await persist();
   }
 
-  async function call(base, route, params, options = {}, scope = context('drive')) {
+  async function call(base, route, params, options = {}) {
     if (!token || Date.now() >= expires) throw Error('Google Driveに再接続してください。');
     const url = new URL(base + route);
     url.search = new URLSearchParams(params || {});
@@ -625,10 +567,8 @@
       try {
         response = await fetch(url, { ...options, signal: controller.signal,
           headers: {Authorization: 'Bearer ' + token, ...options.headers} });
-        track(scope,options.body,response);
         if (![429, 500, 502, 503, 504].includes(response.status)) break;
       } catch (error) {
-        track(scope,options.body,null);
         if (attempt === 2) {
           throw new RemoteError(controller.signal.aborted ?
             'Google Driveからの応答が時間内に届きませんでした。再試行してください。' :
@@ -659,28 +599,28 @@
     return response;
   }
   const json = async (...args) => (await call(...args)).json();
-  const media = async (id,scope) => call(api, '/files/' + id, {alt:'media'}, {},scope);
-  async function list(parent,scope) {
+  const media = async (id) => call(api, '/files/' + id, {alt:'media'}, {});
+  async function list(parent) {
     const files = [];
     let pageToken;
     do {
       const params = {q:"'" + parent + "' in parents and trashed = false",
         fields:'nextPageToken,files(' + fields + ')', pageSize:1000};
       if (pageToken) params.pageToken = pageToken;
-      const page = await json(api, '/files', params, {},scope);
+      const page = await json(api, '/files', params, {});
       files.push(...(page.files || []).filter(file => file.ownedByMe && !file.shared));
       pageToken = page.nextPageToken;
     } while (pageToken);
     return files;
   }
-  async function checkRoot(id,scope) {
+  async function checkRoot(id) {
     if (!idPattern.test(id)) throw Error('専用フォルダIDを入力してください。');
-    const rootFile = await json(api, '/files/' + id, {fields}, {},scope);
+    const rootFile = await json(api, '/files/' + id, {fields}, {});
     if (!(rootFile.ownedByMe && !rootFile.shared && rootFile.mimeType === folderType &&
           [transferName,'CourtCut Remote'].includes(rootFile.name))) throw Error('本人所有の非共有の専用フォルダを指定してください。');
   }
   const object = value => new Blob([JSON.stringify(value)], {type:'application/json'});
-  async function create(metadata, blob, scope) {
+  async function create(metadata, blob) {
     let path = api, params = {fields}, options = {method:'POST'};
     if (blob) {
       const boundary = 'docstudio_' + nonce();
@@ -697,10 +637,10 @@
       options.body = JSON.stringify(metadata);
     }
     try {
-      return await json(path, '/files', params, options,scope);
+      return await json(path, '/files', params, options);
     } catch (error) {
       if (error.status !== 409 || !metadata.id) throw error;
-      const existing = await json(api, '/files/' + metadata.id, {fields}, {},scope);
+      const existing = await json(api, '/files/' + metadata.id, {fields}, {});
       if (!(existing.ownedByMe && !existing.shared && existing.name === metadata.name &&
             (!metadata.parents || existing.parents?.includes(metadata.parents[0])))) throw error;
       return existing;
@@ -891,14 +831,14 @@
       if (photos.some(photo=>!/^[a-f0-9]{64}$/.test(photo.sha256 || ''))) {
         throw new RemoteError('再処理する原本の識別情報を確認できません。');
       }
-      await checkRoot(original.root,context('control',original));
+      await checkRoot(original.root);
       original.pcRetry ||= {attempt:nonce(),photos,mode:original.mode==='ocr' ? 'ocr' : 'transcript',manualReview:1};
       await persist();
       const {attempt}=original.pcRetry;
       const name='retry-request-'+original.name+'-'+attempt+'.json';
-      if (!(await list(original.root,context('control',original))).some(file=>file.name===name)) {
+      if (!(await list(original.root)).some(file=>file.name===name)) {
         await create({name,parents:[original.root],mimeType:'application/json'},
-          object({version:1,job:original.name,...original.pcRetry}),context('control',original));
+          object({version:1,job:original.name,...original.pcRetry}));
       }
       original.pcRetry.submitted=true;
       await persist();
@@ -937,7 +877,7 @@
       const info=children.find(entry=>entry.name==='retry-progress-'+job.name+'-'+pending.attempt+'.json');
       if (info && (!info.modifiedTime || pending.updated!==info.modifiedTime)) {
         try {
-          const status=await (await media(info.id,context('progress',job))).json();
+          const status=await (await media(info.id)).json();
           if(status.job===job.name && status.attempt===pending.attempt){
             pending.states=status.photoStates;
             pending.updated=info.modifiedTime;
@@ -952,7 +892,7 @@
       const attempt=file.name.slice(prefix.length,-5);
       const saved=await readResult(job.name);
       if (!saved || saved.partial || !saved.sha256) continue;
-      const packet=await (await media(file.id,context('result',job))).json();
+      const packet=await (await media(file.id)).json();
       if (packet.version!==1 || packet.job!==job.name || packet.attempt!==attempt ||
           !Array.isArray(packet.photos) || !packet.photos.length) throw new RemoteError('再処理結果の依頼を確認できません。');
       const positions=packet.photos.map(photo=>photo.photoNumber);
@@ -975,12 +915,11 @@
       await appendResult(job,combined,false);
       if (job.pcRetry?.attempt===attempt) delete job.pcRetry;
       await persist();
-      const scope=context('control',job);
       const request=children.find(entry=>entry.name==='retry-request-'+job.name+'-'+attempt+'.json');
       const progress=children.find(entry=>entry.name==='retry-progress-'+job.name+'-'+attempt+'.json');
       for (const entry of [request,progress,file]) {
         if (!entry) continue;
-        try { await call(api,'/files/'+entry.id,{}, {method:'DELETE'},scope); }
+        try { await call(api,'/files/'+entry.id,{}, {method:'DELETE'}); }
         catch(error) { if (error.status!==404) throw error; }
       }
       showOutcome(job);
@@ -989,21 +928,20 @@
   }
   async function uploadFiles(job) {
     show((job.mode === 'ocr' ? '写真を送信中' : '送信中') + ' ／ 転送ファイルを準備しています。');
-    const setup=context('control',job);
-    await checkRoot(job.root,setup);
+    await checkRoot(job.root);
     if (!job.ids) {
-      const response = await json(api, '/files/generateIds', {count:job.assets.length+4, space:'drive'}, {},setup);
+      const response = await json(api, '/files/generateIds', {count:job.assets.length+4, space:'drive'}, {});
       job.ids = response.ids;
       await persist();
     }
     if (!job.partIds) {
       const count=job.assets.filter(asset=>asset.key.startsWith('photo-')).length;
-      const response=await json(api,'/files/generateIds',{count,space:'drive'}, {},setup);
+      const response=await json(api,'/files/generateIds',{count,space:'drive'}, {});
       job.partIds=response.ids;
       await persist();
     }
     const [folder, control, ready, result, ...assetIds] = job.ids;
-    await create({id:folder, name:job.name, parents:[job.root], mimeType:folderType},undefined,setup);
+    await create({id:folder, name:job.name, parents:[job.root], mimeType:folderType},undefined);
     const manifest = [];
     job.uploaded ||= {};
     for (const [i, asset] of job.assets.entries()) {
@@ -1011,19 +949,18 @@
       let sha256=job.uploaded[asset.key];
       if(!sha256){
         sha256 = await hex(await asset.file.arrayBuffer());
-        await create({id:assetIds[i], name:asset.key, parents:[folder]}, asset.file,
-          context(asset.key.startsWith('photo-') ? 'photo' : 'transcript',job,asset.file.size));
+        await create({id:assetIds[i], name:asset.key, parents:[folder]}, asset.file);
         job.uploaded[asset.key]=sha256;
         await persist();
       }
       manifest.push({id:assetIds[i], key:asset.key, name:asset.name, size:asset.size, sha256});
     }
     await create({id:control, name:'control.json', mimeType:'application/json', parents:[folder]},
-      object({attempt:job.attempt}),setup);
+      object({attempt:job.attempt}));
     job.photoProgress=1;
     await create({id:ready, name:'request.json', mimeType:'application/json', parents:[folder]},
       object({version:1, job:job.name, control, result, files:manifest, positions:job.positions, mode:job.mode,
-        parts:job.partIds, photoProgress:job.photoProgress,manualReview:1}),setup);
+        parts:job.partIds, photoProgress:job.photoProgress,manualReview:1}));
     job.phase = 'queued';
     job.assets = job.assets.filter(asset => asset.key.startsWith('photo'));
     await persist();
@@ -1033,7 +970,7 @@
     const file = job.ids?.[1];
     if (!file) throw Error('アップロードを完了してから操作してください。');
     await call(uploads, '/files/' + file, {uploadType:'media'}, {
-      method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(value)},context('control',job));
+      method:'PATCH', headers:{'Content-Type':'application/json'}, body:JSON.stringify(value)});
   }
   async function retryControl(job) {
     await control(job, {attempt:job.retryAttempt});
@@ -1220,7 +1157,7 @@
         const existing=payload.photos.find(photo=>photo.photoNumber===position);
         let photo=existing;
         if(received[position]!==part.id){
-          const packet=await (await media(part.id,context('result',job))).json();
+          const packet=await (await media(part.id)).json();
           const asset=job.assets[i];
           const bound=packet.originalSHA256!==undefined || (job.photoProgress===1 && job.photoStates);
           if(packet.job!==job.name || packet.attempt!==job.attempt || packet.photo?.photoNumber!==position ||
@@ -1371,7 +1308,7 @@
 
   async function sendConfirmations(children, allowUpload) {
     await confirmations.catch(()=>{});
-    const folder=root, scope=context('training');
+    const folder=root;
     const files=new Map(children.filter(f=>f.ownedByMe && !f.shared && f.mimeType==='application/json')
       .map(f=>[f.name,f]));
     const batches=await read('trainingTransfers') || {};
@@ -1382,7 +1319,7 @@
       const ackFile=files.get(getAckName(hash));
       const problem=files.get('review-problem-'+hash+'.json');
       if (!ackFile && problem && !batch.error && !batch.savedAt) {
-        const report=await (await media(problem.id,scope)).json();
+        const report=await (await media(problem.id)).json();
         if (report.version===2 && report.sha256===hash && ['storage','invalid'].includes(report.reason)) {
           batch.error=report.reason;
           await trainingUpdate(async()=>{
@@ -1401,7 +1338,7 @@
         await trainingUpdate(()=>updateTrainingHistory(folder,{lastSentAt:batch.sentAt}));
       }
       if (!batch.savedAt && ackFile) {
-        const ack=await (await media(ackFile.id,scope)).json();
+        const ack=await (await media(ackFile.id)).json();
         if (ack.version!==2 || ack.sha256!==hash || !Number.isSafeInteger(ack.savedAt) || ack.savedAt<=0) {
           throw new RemoteError('PCの学習データ保存確認を検証できませんでした。');
         }
@@ -1428,7 +1365,7 @@
       }
       if (batch.savedAt && !files.has(getBatchName(hash))) {
         if(ackFile) {
-          try { await call(api,'/files/'+ackFile.id,{}, {method:'DELETE'},scope); }
+          try { await call(api,'/files/'+ackFile.id,{}, {method:'DELETE'}); }
           catch(error){if(error.status!==404)throw error;}
         }
         delete batches[hash];
@@ -1460,11 +1397,11 @@
       }
       const name=getBatchName(hash);
       if (!checked) {
-        await checkRoot(folder,scope);
+        await checkRoot(folder);
         checked=true;
       }
       if (!batch.driveId) {
-        const response=await json(api,'/files/generateIds',{count:1,space:'drive'},{},scope);
+        const response=await json(api,'/files/generateIds',{count:1,space:'drive'},{});
         batch.driveId=response.ids?.[0];
         if (!idPattern.test(batch.driveId || '')) throw new RemoteError('学習データの転送IDを取得できませんでした。');
         await write('trainingTransfers',batches);
@@ -1473,7 +1410,7 @@
       // A retry uses the same Drive ID to survive a lost POST response.
       try {
         const sent=await create({id:batch.driveId,name,parents:[folder],mimeType:'application/json'},
-          new Blob([batch.body],{type:'application/json'}),scope);
+          new Blob([batch.body],{type:'application/json'}));
         files.set(name,sent);
       } catch(error) {
         // A previously used ID can be gone if the server already saved the content.
@@ -1530,7 +1467,7 @@
       showJob(job,'結果を受信中');
       const result = files.find(file => file.name === status.result);
       if (!result) throw Error('結合JSONを取得できません。再試行してください。');
-      const bytes = await (await media(result.id,context('result',job))).arrayBuffer();
+      const bytes = await (await media(result.id)).arrayBuffer();
       if (await hex(bytes) !== status.sha256) throw Error('結合JSONの整合性を確認できません。');
       const raw = new TextDecoder('utf-8', {fatal:true}).decode(bytes);
       let payload;
@@ -1618,10 +1555,9 @@
     const job = currentJob();
     let connectionRead=false;
     try {
-      const connectionScope=context('heartbeat');
-      const children = await list(root,connectionScope);
+      const children = await list(root);
       const heartbeat = children.find(file => file.name === 'heartbeat.json');
-      const connection = heartbeat ? await (await media(heartbeat.id,connectionScope)).json() : {};
+      const connection = heartbeat ? await (await media(heartbeat.id)).json() : {};
       connectionRead=true;
       const stamp = connection.time || 0;
       const offlineAfter = Math.max(75, Math.min(300, Number(connection.interval) || 10) * 3);
@@ -1670,8 +1606,7 @@
         showJob(job,'処理依頼の結果を取得できません。Driveに再接続して受信状況を更新してください。');
         return;
       }
-      const scope=context('progress',job);
-      const files = await list(folder.id,scope);
+      const files = await list(folder.id);
       if(job.discarded)return;
       const file = files.find(entry => entry.name === 'status.json');
       if (!file) {
@@ -1680,7 +1615,7 @@
         await showPhotoProgress(job).catch(workError);
         return;
       }
-      const status = await (await media(file.id,scope)).json();
+      const status = await (await media(file.id)).json();
       if (status.attempt !== job.attempt || busy) return;
       if (job.received && status.phase!=='complete') {
         showOutcome(job);
@@ -1741,8 +1676,6 @@
   };
   async function start() {
     db = await database();
-    const trafficError = () => { el('trafficError').hidden=false; };
-    el('openSettings').addEventListener('click', () => renderTraffic().catch(trafficError));
     el('openSettings').addEventListener('click', () => trainingStatus().catch(workError));
     el('trainingSend').onclick=async()=>{
       try {
@@ -1753,10 +1686,6 @@
         await trainingStatus();
       } catch(error) { el('trainingMessage').textContent=error.message; }
     };
-    el('trafficJob').addEventListener('change', () => renderTraffic().catch(trafficError));
-    document.addEventListener('courtcut-sheet-traffic',({detail}) => {
-      if (traffic) recordSheet(detail).catch(trafficError);
-    });
     document.addEventListener('courtcut-review-field',({detail}) => {
       const source=activeSource;
       confirmations=confirmations.catch(() => {}).then(() => queueReview([detail],source));
@@ -1887,11 +1816,11 @@
       try{
         await diagnosticWrites.catch(()=>{});
         const saved=await read('imageDiagnostics') || [];
-        const {folder,children,scope}=await requireImageConnection();
+        const {folder,children}=await requireImageConnection();
         const blob=object({version:1,items:saved,coverage:review.coverage()});
         const filename='image-diagnostic-'+await hex(await blob.arrayBuffer())+'.json';
         if(!children.some(file=>file.name===filename)){
-          await create({name:filename,parents:[folder],mimeType:'application/json'},blob,scope);
+          await create({name:filename,parents:[folder],mimeType:'application/json'},blob);
         }
         notice.textContent='診断情報をPCへの受信待ちにしました。';
       }catch(error){notice.textContent=error.message;}

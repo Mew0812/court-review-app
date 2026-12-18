@@ -2,7 +2,7 @@
 <!doctype html>
 <html lang="ja">
 <head>
-<meta name="docstudio-release" content="2026.12.18.2">
+<meta name="docstudio-release" content="2026.12.18.3">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DocStudio Review</title>
@@ -264,11 +264,9 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
   padding:10px;font:inherit;color:inherit;background:#fff;
 }
 #settingsDriveState{margin:0;overflow-wrap:anywhere}
-#trafficJob{width:100%;min-width:0}
-#trafficDetails,.trainingDetails{width:100%;margin:0}
-#trafficDetails dt,.trainingDetails dt{font-weight:700}
-#trafficDetails dd,.trainingDetails dd{margin:0 0 8px;overflow-wrap:anywhere}
-#trafficTotals,#trafficUncertain{margin:0;overflow-wrap:anywhere}
+.trainingDetails{width:100%;margin:0}
+.trainingDetails dt{font-weight:700}
+.trainingDetails dd{margin:0 0 8px;overflow-wrap:anywhere}
 #manualReviewTools select{max-width:100%;min-width:0;font-size:16px}
 body.reviewMode .singleCard.manualCase{overflow-y:auto;justify-content:safe flex-end;padding-top:calc(55px + env(safe-area-inset-top))}
 #manualReturn{font-size:13px;padding:7px}
@@ -315,7 +313,16 @@ body.reviewMode .singleCard #singleText{margin:0;flex:0 0 clamp(76px,14dvh,142px
 .reviewTools #cropLaunch{flex:2}
 body.reviewMode .singleActions{display:grid;grid-template-columns:1fr 1fr;gap:9px;flex:none;margin:0}
 body.reviewMode .singleActions button{min-height:58px;font-size:20px;margin:0}
-body.reviewMode .singleActions #skipCurrentPhoto{grid-column:1/-1;min-height:42px;font-size:15px;padding:8px;background:white;color:#526978}
+body.reviewMode #reviewTop{gap:6px;padding-inline:10px}
+#reviewLocation{display:grid;line-height:1.2;flex:1;white-space:nowrap;font-size:15px;font-weight:700}
+body.reviewMode #reviewRemaining{font-size:13px;color:#006f68;letter-spacing:0}
+#reviewTop button{white-space:nowrap;font-size:14px;padding:7px 10px;min-height:44px}
+#reviewTop #skipCurrentPhoto{color:#81400a;background:#fff3e4}
+#skipDialog{border:0;border-radius:16px;width:min(92vw,360px);padding:20px;color:#18384d}
+#skipDialog::backdrop{background:#10243877}
+#skipDialog p{font-weight:700;margin:0 0 18px}
+#skipDialog button{white-space:nowrap}
+@media(max-width:355px){#reviewTop button{font-size:13px;padding-inline:7px}#reviewLocation{font-size:13px}}
 #editor[open]{display:flex;flex-direction:column;gap:10px;position:fixed;inset:0;width:100%;height:100dvh;max-width:100%;max-height:none;margin:0;background:#fff;color:inherit;padding:calc(16px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom));border:none;overscroll-behavior:contain}
 #frameCanvas{width:100%;min-height:180px;height:40vh;flex:1 1 auto;touch-action:none;border-radius:14px}
 #editor p{font-size:14px;margin:0;color:#476072}
@@ -466,14 +473,6 @@ body.reviewMode .reviewBottomActions button{width:100%!important;min-width:0!imp
     <p id="trainingHint" class="muted"></p>
     <p id="trainingMessage" role="status"></p>
   </details>
-  <details class="card settingsCard" ><summary id="trafficTitle">通信量</summary>
-    <label class="settingsField"><span>処理依頼</span><select id="trafficJob"></select></label>
-    <p id="trafficTotals" role="status">記録はまだありません。</p>
-    <dl id="trafficDetails"></dl>
-    <p id="trafficUncertain"></p>
-    <p id="trafficError" hidden>通信量の記録を保存・表示できませんでした。</p>
-    <small>アプリが読み取れたHTTP本文の容量です。Googleのログイン画面、通信ヘッダー、暗号化、圧縮、通信切断時の実際の転送量は含みません。記録はこの端末に保存します。</small>
-  </details>
   <details id="backupPanel" class="card settingsCard"><summary>作業のバックアップ</summary>
 <p>原本画像は含みません。個人情報を含むため「このiPhone内」に保存し、ファイルを照合してください。</p>
 <button id="saveBackup">ファイルに保存</button>
@@ -512,7 +511,8 @@ body.reviewMode .reviewBottomActions button{width:100%!important;min-width:0!imp
 <input type="file" id="backupFile" hidden accept=".json,application/json"><div id="saveNotice" role="alert" hidden><strong>保存を確認できません</strong><p id="workSaveError"></p><p id="safeCount"></p><button id="saveRetry">保存を再試行</button><button id="saveEmergency" class="secondary">緊急退避</button><button class="secondary" id="checkEmergency">ファイルを照合</button><p id="emergencyInfo"></p></div>
 <input hidden multiple type="file" accept="image/*" id="batchInput"><div hidden id="recoverySummary" role="status" onclick="this.hidden=true"></div>
 <div id="toast" role="status"></div>
-<div id="reviewTop" aria-live="polite"><span id="reviewRemaining">残り 0</span><button id="exitReview">終了</button></div>
+<dialog id="skipDialog" aria-labelledby="skipQuestion"><p id="skipQuestion">この写真をスキップしますか？</p><form method="dialog" class="pair"><button class="secondary" value="cancel" autofocus>キャンセル</button><button value="skip">スキップする</button></form></dialog>
+<div id="reviewTop" aria-live="polite"><span id="reviewLocation"><span id="reviewPhoto"></span><span id="reviewRemaining"></span></span><button id="skipCurrentPhoto" hidden>写真をスキップ</button><button id="exitReview">終了</button></div>
 
 <script src="./photo-recovery.js?v=1"></script>
 <script>
@@ -545,6 +545,26 @@ let moved={};
 let sources={};
 let page=0;
 let cursor=0;
+let resumePoint=null;
+function rememberProgress(){
+  if(resumePoint||onlyRecheck)return;
+  const item=allItems()[cursor];
+  if(!item)return;
+  const {pi,ci,j}=item;
+  resumePoint={pi,ci,j,source:sources[pi]??null};
+}
+function resumeIndex(items){
+  const p=resumePoint;
+  if(!p||(sources[p.pi]??null)!==p.source)return -1;
+  return items.findIndex(x=>x.pi===p.pi&&x.ci===p.ci&&x.j===p.j);
+}
+function returnToProgress(){
+  if(!resumePoint)return;
+  onlyRecheck=false;
+  const items=allItems(),n=resumeIndex(items);
+  cursor=n<0?firstUnreviewedIndex():n;
+  resumePoint=null;
+}
 let onlyRecheck=false;
 let sending=false;
 
@@ -666,7 +686,7 @@ function stats(){
     `確認済み ${ok}・再チェック ${again}`;
   $('progress').style.width=
     (total?done/total*100:0)+'%';
-  $('reviewRemaining').textContent=`残り ${total-done}`; 
+  $('reviewRemaining').textContent=`残り${total-done}件`;
   return {total,done,ok,again};
 }
 function allItems(){
@@ -806,7 +826,7 @@ function leaveForCheck(){
   $('photoPage').hidden=true;$('mainView').hidden=false;backTo=null;
 }
 function pendingPhotos(){
-  $('startReview').textContent=cursor>0?'確認を続ける':'確認開始';
+  $('startReview').textContent=resumePoint||cursor>0?'確認を続ける':'確認開始';
   const rows=data.flatMap((p,i)=>{
     if(!p.manualReview||p.skippedAt||fieldOnly(p)||(p.manualComplete&&!manualBlock(i)))return [];
     const b=document.createElement('button');b.className='rowLink';
@@ -1390,6 +1410,8 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
   });
 }
 function render(){
+  $('reviewPhoto').textContent='';
+  $('skipCurrentPhoto').hidden=true;
   const oldView=cropViewport;
   releaseCropImage();
   releaseCropImage=()=>{};
@@ -1455,6 +1477,7 @@ function render(){
     return;
   }
 
+  if(resumePoint&&!onlyRecheck&&resumeIndex(items)===cursor)resumePoint=null;
   const item=items[cursor];
   const {pi,ci,j,c,col}=item;
   if(oldView?.caseData!==c || oldView?.field!==j)cropViewport=null;
@@ -1517,7 +1540,7 @@ function render(){
       </div>
     </section>`;
 
-  $('reviewRemaining').textContent=(pi+1)+' / '+photos.length+'枚　'+(ci+1)+'行目';
+  $('reviewPhoto').textContent=(pi+1)+' / '+photos.length+'枚';
   $('cropLabel').textContent=col+'列 ／ '+names[j]+(needsWork(pi,ci,j)?'　要確認':'');
   showCrop(item,false,context);
   attachEditor(item,reportConfirmation);
@@ -1533,6 +1556,7 @@ function render(){
   $('selectCropOriginal').onclick=()=>$('batchInput').click();
   $('reviewBack').disabled=cursor<=0;
   $('reviewBack').onclick=()=>{
+    rememberProgress();
     cursor=Math.max(0,cursor-1);
     render();
   };
@@ -1553,13 +1577,19 @@ function render(){
     }catch{toast('端末の原本を読み出せませんでした。');}
   };
 
-  const skipButton=document.createElement('button');
-  skipButton.type='button';
-  skipButton.className='secondary';
-  skipButton.id='skipCurrentPhoto';
-  skipButton.textContent='この写真をスキップ';
-  $('markAgain').parentElement.append(skipButton);
-  skipButton.onclick=()=>skipCurrentPhoto(pi);
+  const skipButton=$('skipCurrentPhoto');
+  skipButton.hidden=false;
+  skipButton.onclick=()=>{
+    const dlg=$('skipDialog'), photo=data[pi];
+    if(sending||window.reviewSaving||!window.reviewAvailable?.()||dlg.open)return;
+    dlg.returnValue='cancel';
+    dlg.onclose=()=>{
+      if(dlg.returnValue!=='skip'||photo!==data[pi]||allItems()[cursor]?.pi!==pi||
+        !document.body.classList.contains('reviewMode')||!window.reviewAvailable?.())return;
+      skipCurrentPhoto(pi);
+    };
+    dlg.showModal();
+  };
 
   function reportConfirmation(status){
     const offset=moved[moveId(item)];
@@ -1838,6 +1868,7 @@ $('rechecks').onclick=()=>{
   render();
 };
 function resetInputs(){
+  resumePoint=null;
   data=[]; crops=[]; moved={}; sources={}; arrival=[]; streamPending=false;
   photos.forEach(photo=>{if(photo.url)URL.revokeObjectURL(photo.url);});
   photos=[];
@@ -1884,8 +1915,9 @@ function skipSnapshot(pi){
 }
 
 function skipCurrentPhoto(pi){
-  if(sending||data[pi]?.skippedAt||!confirm('この写真の残りの確認を保留します。この写真はスプレッドシートに送信されません。スキップしますか？'))return;
+  if(sending||window.reviewSaving||data[pi]?.skippedAt)return;
   const next=allItems().slice(cursor+1).find(item=>item.pi!==pi);
+  if(resumePoint?.pi===pi)resumePoint=null;
   data[pi].skippedAt=Date.now();
   cursor=next ? allItems().findIndex(item=>item.pi===next.pi&&item.ci===next.ci&&item.j===next.j) : allItems().length;
   save();
@@ -1895,6 +1927,7 @@ function skipCurrentPhoto(pi){
 
 function resumeSkipped(pi){
   if(sending||!data[pi]?.skippedAt)return;
+  resumePoint=null;
   delete data[pi].skippedAt;
   onlyRecheck=false;
   const items=allItems();
@@ -2034,6 +2067,7 @@ $('startReview').onclick=()=>{
     return;
   }
 
+  returnToProgress();
   document.body.classList.add('reviewMode');
   render();
   window.scrollTo(0,0);
@@ -2060,27 +2094,12 @@ $('gasKeyReset').onclick=()=>{
   localStorage.removeItem(GAS_KEY);
   toast('次回送信時に秘密キーを入力してください');
 };
-async function gasSend(secret, groups, sourceIds){
+async function gasSend(secret, groups){
   const body=JSON.stringify({action:'append',secret,groups});
-  const up=new TextEncoder().encode(body).byteLength;
-  const report=(ok,down)=>document.dispatchEvent(new CustomEvent('courtcut-sheet-traffic',{
-    detail:{sources:sourceIds,up,down,ok}
-  }));
-  let response, received;
-  try {
-    response=await fetch(GAS_URL,{method:'POST',credentials:'omit',
-      headers:{'Content-Type':'text/plain;charset=UTF-8'},body});
-    if(!response.ok){
-      response.clone().arrayBuffer().then(buffer=>report(false,buffer.byteLength),()=>report(false,null));
-      throw Error('通信エラー '+response.status);
-    }
-    received=await response.arrayBuffer();
-  } catch(error){
-    if(!response || response.ok) report(Boolean(response?.ok),null);
-    throw error;
-  }
-  report(true,received.byteLength);
-  const result=JSON.parse(new TextDecoder().decode(received));
+  const response=await fetch(GAS_URL,{method:'POST',credentials:'omit',
+    headers:{'Content-Type':'text/plain;charset=UTF-8'},body});
+  if(!response.ok)throw Error('通信エラー '+response.status);
+  const result=await response.json();
   if(result.success!==true)throw Error(result.message||'GASエラー');
   if(typeof result.sheetName!=='string'||!Number.isInteger(result.added)||!Number.isInteger(result.skipped)||!Number.isInteger(result.addedPhotos))throw Error('送信結果を確認できません');
   return result;
@@ -2178,7 +2197,7 @@ $('sendSheet').onclick=async()=>{
   try{
     const groups=validation.active.map(({p})=>p.cases.map(c=>({values:[...c.values],status:[...c.status]})));
     await window.courtCutSendSheetTraining?.(window.courtCutReview.trainingReview());
-    const result=await gasSend(secret,groups,validation.active.map(({i})=>sources[i]));
+    const result=await gasSend(secret,groups);
     localStorage.setItem(GAS_KEY,secret);
     const {added,skipped,addedPhotos}=result;
     const sheet={title:result.sheetName};
@@ -2298,12 +2317,13 @@ window.courtCutReview = Object.freeze({
     if(cursor>=allItems().length)render();
     else workChanged();
   },
-  snapshot: () => ({data, crops, sources, moved, pendingRemote,arrival,cursor,onlyRecheck,streamPending,
+  snapshot: () => ({...(resumePoint?{resumePoint}:{}),data, crops, sources, moved, pendingRemote,arrival,cursor,onlyRecheck,streamPending,
     reviewing:document.body.classList.contains('reviewMode')}),
   restore(snapshot = {data:[], crops:[], sources:{}, moved:{}}) {
     ({data, crops, sources, moved} = snapshot);
     arrival=snapshot.arrival || [];
     cursor=snapshot.cursor || 0;
+    resumePoint=snapshot.resumePoint||null;
     onlyRecheck=Boolean(snapshot.onlyRecheck);
     streamPending=Boolean(snapshot.streamPending);
     document.body.classList.toggle('reviewMode',Boolean(snapshot.reviewing));
@@ -2315,8 +2335,7 @@ window.courtCutReview = Object.freeze({
 render();
 })();
 </script>
-<script src="traffic.js?v=1"></script>
 <script src="photo-work.js?v=1"></script>
-<script src="remote.js?v=32"></script>
+<script src="remote.js?v=33"></script>
 </body>
 </html>
