@@ -2,7 +2,7 @@
 <!doctype html>
 <html lang="ja">
 <head>
-<meta name="docstudio-release" content="2026.12.18.1">
+<meta name="docstudio-release" content="2026.12.18.2">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DocStudio Review</title>
@@ -273,6 +273,69 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
 body.reviewMode .singleCard.manualCase{overflow-y:auto;justify-content:safe flex-end;padding-top:calc(55px + env(safe-area-inset-top))}
 #manualReturn{font-size:13px;padding:7px}
 #remotePhotoStates button{white-space:normal;text-align:left;width:100%;padding:9px}
+[hidden],#manualReviewPhoto,label[for=manualReviewPhoto],#photoCount,#cropTools{display:none!important}
+body{color:#142e42;background:#f3f6f7}
+main:not(#mainView),body:not(.reviewMode) #mainView{max-width:650px;padding:14px 14px calc(22px + env(safe-area-inset-bottom))}
+header{padding:calc(16px + env(safe-area-inset-top)) 18px 15px}
+button,.btn{background:#006f68;min-height:44px;border-radius:12px}
+button.secondary,.btn.secondary{background:#eaf0f3;color:#193c50}
+.card{border:1px solid #dde6eb;box-shadow:none;border-radius:18px;padding:16px}
+summary{cursor:pointer;color:#21475a;font-weight:650;padding:11px 0}
+#startReview,#manualComplete,#saveEdit,button.ok{background:#006f68;color:#fff}
+#remotePanel{margin:16px 0 0}
+#counts{display:flex;gap:14px;font-size:14px;margin:12px 0;color:#476072}
+#counts b{font-size:18px;color:#152f43}
+#counts #nCheck{color:#a55b06}
+#pcTotal{color:#006f68}
+.pageHead{display:flex;align-items:center;justify-content:space-between;gap:10px}
+#remotePhotoStates{list-style:none;padding:0;line-height:1.6}
+#remotePhotoStates li{margin-bottom:9px;overflow-wrap:anywhere}
+#connectionDetails,#remotePhotoProgress{border-top:1px solid #dae3e8}
+#count{font-size:17px;display:block;margin-top:14px}
+#breakdown{display:none}
+#progress{background:#00897e}
+#clear{color:#96362d;background:#fff0ec}
+#pendingGroup{padding:6px 16px}
+.rowLink{display:block;background:transparent;color:#193c50;border-radius:0;border-top:1px solid #dae3e8;text-align:left;font-size:15px;padding:12px 0;width:100%;overflow-wrap:anywhere}
+#photoPage .pageHead{margin-bottom:14px;justify-content:start;font-size:18px}
+#paper{width:100%;max-height:34dvh;object-fit:contain;background:#f3f6f7}
+#rowList{max-height:23dvh;overflow:auto}
+#photoPage h2,#editor h2{font-size:19px;margin:0 0 12px}
+#photoHint,#manualReason{font-size:14px;line-height:1.55;flex-basis:100%;margin:0}
+#manualComplete{width:100%;order:4}
+body.reviewMode #pendingGroup,body.reviewMode #manualReviewTools,body.reviewMode #photoPage{display:none!important}
+body.reviewMode #reviewRemaining{font-size:17px}
+body.reviewMode #reviewTop{background:white}
+body.reviewMode .singleCard{padding:calc(60px + env(safe-area-inset-top)) 14px calc(12px + env(safe-area-inset-bottom));gap:10px;justify-content:start;overflow-y:auto;border-radius:0}
+body.reviewMode .singleCard.doneMessage{justify-content:center}
+body.reviewMode #singleCrop:not(.hidden){flex:1 1 auto;min-height:115px;max-height:none;height:27dvh;object-fit:contain;width:100%;background:#f4f6f7;border-radius:12px;touch-action:none}
+body.reviewMode .singleCard #singleText{margin:0;flex:0 0 clamp(76px,14dvh,142px);font-size:22px;line-height:1.38;border:1px solid #bacbd1;padding:12px}
+.reviewTools,.pair,.reviewBottomActions{display:flex;gap:8px;margin:0}
+.reviewTools>* , .pair>*,.reviewBottomActions>*{flex:1;padding:9px;font-size:14px}
+.reviewTools #cropLaunch{flex:2}
+body.reviewMode .singleActions{display:grid;grid-template-columns:1fr 1fr;gap:9px;flex:none;margin:0}
+body.reviewMode .singleActions button{min-height:58px;font-size:20px;margin:0}
+body.reviewMode .singleActions #skipCurrentPhoto{grid-column:1/-1;min-height:42px;font-size:15px;padding:8px;background:white;color:#526978}
+#editor[open]{display:flex;flex-direction:column;gap:10px;position:fixed;inset:0;width:100%;height:100dvh;max-width:100%;max-height:none;margin:0;background:#fff;color:inherit;padding:calc(16px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom));border:none;overscroll-behavior:contain}
+#frameCanvas{width:100%;min-height:180px;height:40vh;flex:1 1 auto;touch-action:none;border-radius:14px}
+#editor p{font-size:14px;margin:0;color:#476072}
+#editor .toolbar button{padding:9px;font-size:14px}
+#saveNotice,#recoverySummary{position:fixed;z-index:999;left:4%;right:4%;top:calc(14px + env(safe-area-inset-top));padding:17px;background:#fff4e2;color:#6c3600;border:1px solid #e8c794;border-radius:14px;max-height:70dvh;overflow:auto}
+#saveNotice{box-shadow:0 0 0 100vmax #10253677}
+#recoverySummary{z-index:95;overflow-wrap:anywhere}
+#saveNotice p{font-size:15px}
+#editor .pair button{min-height:50px}
+body:has(#editor[open]){overflow:hidden}
+body:not(.reviewMode) #workspace{display:none!important}
+body.reviewMode .reviewBottomActions{display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1fr);width:100%;min-width:0;gap:8px}
+body.reviewMode .reviewBottomActions button{width:100%!important;min-width:0!important;padding:8px;font-size:15px}
+#remoteSend:disabled{display:none}
+#mainView .mainActionGrid:has(#remoteSend:disabled) #startReview{grid-column:1/-1}
+#mainView .mainActionGrid:has(#remoteSend:disabled) #startReview:disabled{display:none}
+#manualReason{white-space:normal;overflow-wrap:anywhere}
+
+.brand{margin-bottom:14px;color:#15344a;font-size:20px}#startReview{width:100%;margin-top:16px;font-size:18px}#manualPanelTools button:disabled,#startReview:disabled,.mainFooter:has(#skippedPhotos[hidden]){display:none!important}.mainActionGrid #remoteSend{grid-column:1/-1}#rowList{max-height:30dvh;overflow:auto}#paper{max-height:30dvh}.settingsCard summary{font-weight:bold;color:#18384d;cursor:pointer}.settingsCard[open] summary{margin-bottom:14px}#clear{margin-top:15px;color:#9d342b;background:#fff3ef}#restoreAll,#clear{width:100%}body.reviewMode #toast{top:52px;bottom:auto;pointer-events:none}#manualPanelTools:has(#manualPanel option:only-child){display:none}#saveNotice button,#backupPanel button{margin:4px 3px 4px 0;font-size:15px;padding:10px}#backupPanel p{font-size:14px;line-height:1.55}
+@media(max-height:560px){body.reviewMode #workspace .singleCard{overflow-y:auto!important;overscroll-behavior:contain}body.reviewMode #singleText{min-height:75px}#editor{overflow-y:auto}}
 </style>
 </head>
 <body>
@@ -284,30 +347,35 @@ body.reviewMode .singleCard.manualCase{overflow-y:auto;justify-content:safe flex
 
 <main id="mainView">
 <section class="card">
-  <div class="mainActionGrid" aria-label="主な操作">
+  <div class="pageHead brand"><strong>DocStudio Review</strong><button class="secondary iconButton" id="openSettings" type="button" aria-label="設定" aria-controls="settingsView">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M10 3h4l.5 2.3 1.5.9 2.2-.7 2 3.4-1.7 1.6v1.8l1.7 1.6-2 3.4-2.2-.7-1.5.9-.5 2.3h-4l-.5-2.3-1.5-.9-2.2.7-2-3.4 1.7-1.6v-1.8L3.8 8.9l2-3.4 2.2.7 1.5-.9L10 3z" transform="translate(0 1)"/>
+        <circle cx="12" cy="12" r="3"/>
+      </svg>
+    </button><!--gear--></div><div class="mainActionGrid" aria-label="主な操作">
     <button class="secondary" id="remoteConnect" type="button">Google Driveに接続</button>
     <label class="btn secondary" for="photos">写真を追加</label>
     <button class="secondary" id="remoteSend" type="button" disabled>PCに処理を依頼</button>
-    <button class="secondary" id="startReview" type="button">確認開始</button>
+
   </div>
   <input id="photos" type="file" accept="image/*" multiple class="hidden">
   <p id="photoCount" class="muted" role="status"></p>
-  <p id="workSaveError" class="muted" role="alert" hidden>作業データを保存できませんでした。端末の空き容量を確認してください。</p>
   <button class="secondary hidden" id="download">結果をCSV保存</button>
 
   <section id="remotePanel" aria-label="PCの遠隔処理">
-    <p class="pcConnection" role="status">
+    <div id="pcSummary" hidden><div class="pageHead"><strong>PC処理状況</strong><b id="pcTotal"></b></div><div id="counts"><span>正常 <b id="nOk"></b>枚</span><span>要確認 <b id="nCheck"></b>枚</span><span>失敗 <b id="nBad"></b>枚</span></div></div>
+    <details id="connectionDetails"><summary>通信・処理の詳細</summary><p class="pcConnection" role="status">
       <span id="remotePC">PCオフライン</span>
       <small class="muted" id="remoteLastConnection"></small>
     </p>
     <p id="remoteDriveMessage" role="status" hidden></p>
     <p id="remoteState" role="status"></p>
     <p id="remoteProgress" role="status" hidden></p>
-    <details id="remotePhotoProgress" hidden>
+    <button class="secondary" id="remoteRefresh" type="button" hidden>受信状況を更新</button></details><details id="remotePhotoProgress" hidden>
       <summary>写真ごとの処理状況</summary>
       <ol id="remotePhotoStates"></ol>
     </details>
-    <button class="secondary" id="remoteRefresh" type="button" hidden>受信状況を更新</button>
+
     <button class="secondary" id="retryFailed" type="button" hidden>失敗した写真を再処理</button>
   </section>
 
@@ -318,20 +386,15 @@ body.reviewMode .singleCard.manualCase{overflow-y:auto;justify-content:safe flex
     <span id="breakdown" class="muted"></span>
   </div>
   <div class="progress"><div id="progress"></div></div>
-  <div class="toolbar mainFooter">
-    <button class="secondary" id="clear">この端末の入力を消去</button>
+  <button class="secondary" id="startReview" type="button">確認開始</button><div class="toolbar mainFooter">
+
     <details id="skippedPhotos" hidden><summary id="skippedCount">スキップした写真</summary><div id="skippedList"></div></details>
     <dialog id="discardDialog" aria-labelledby="discardQuestion">
       <p id="discardQuestion"></p><form method="dialog" class="toolbar">
         <button class="secondary" value="cancel" autofocus>キャンセル</button><button value="delete">削除する</button>
       </form>
     </dialog>
-    <button class="secondary iconButton" id="openSettings" type="button" aria-label="設定" aria-controls="settingsView">
-      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M10 3h4l.5 2.3 1.5.9 2.2-.7 2 3.4-1.7 1.6v1.8l1.7 1.6-2 3.4-2.2-.7-1.5.9-.5 2.3h-4l-.5-2.3-1.5-.9-2.2.7-2-3.4 1.7-1.6v-1.8L3.8 8.9l2-3.4 2.2.7 1.5-.9L10 3z" transform="translate(0 1)"/>
-        <circle cx="12" cy="12" r="3"/>
-      </svg>
-    </button>
+
   </div>
 </section>
 
@@ -346,23 +409,7 @@ body.reviewMode .singleCard.manualCase{overflow-y:auto;justify-content:safe flex
 
   </div>
 </section>
-<section class="card toolbar" id="manualReviewTools" hidden>
-    <p id="manualReason" role="status" style="width:100%;margin:0"></p>
-    <button id="manualOriginal" type="button" class="secondary">原本を確認</button>
-    <label for="manualReviewPhoto">手動確認が必要な写真</label>
-    <select id="manualReviewPhoto"></select>
-    <button class="secondary" id="manualGo" type="button">写真を確認</button>
-    <button class="secondary" id="manualAdd" type="button">事件行を追加</button>
-    <button class="secondary" id="manualComplete" type="button">この写真の確認を完了</button>
-    <div class="toolbar" id="manualPanelTools" hidden>
-      <label for="manualPanel">帳票候補</label>
-      <select id="manualPanel"></select>
-      <button class="secondary" id="manualShowPanel" type="button">原本で候補を表示</button>
-      <button class="secondary" id="manualUsePanel" type="button">この帳票候補を使う</button>
-    </div>
-</section>
-
-<div id="workspace"></div>
+<details class="card" hidden id="pendingGroup"><summary id="pendingTitle"></summary><div id="pendingList"></div></details><div id="workspace"></div>
 
 <section class="card" id="empty">
   <h2>まず写真を追加してください</h2>
@@ -387,8 +434,7 @@ body.reviewMode .singleCard.manualCase{overflow-y:auto;justify-content:safe flex
     </button>
     <h1 id="settingsTitle">設定</h1>
   </div>
-  <section class="card settingsCard" aria-labelledby="driveSettingsTitle">
-    <h2 id="driveSettingsTitle">Google Driveの設定</h2>
+  <details class="card settingsCard" ><summary id="driveSettingsTitle">Google Driveの設定</summary>
     <label class="settingsField">
       <span>Web用OAuthクライアントID</span>
       <input id="remoteClient" type="text" autocomplete="off" autocapitalize="none" spellcheck="false">
@@ -399,16 +445,14 @@ body.reviewMode .singleCard.manualCase{overflow-y:auto;justify-content:safe flex
     </label>
     <button class="secondary" id="remoteCreate" type="button">専用フォルダを作成</button>
     <p id="settingsDriveState" role="status"></p>
-  </section>
-  <section class="card settingsCard" aria-labelledby="sheetSettingsTitle">
-    <h2 id="sheetSettingsTitle">スプレッドシートの設定</h2>
+  </details>
+  <details class="card settingsCard" ><summary id="sheetSettingsTitle">スプレッドシートの設定</summary>
     <button class="secondary" id="gasKeyReset" type="button">送信キーを変更</button>
     <button class="secondary" id="sendSheet" type="button">スプレッドシートに送信</button>
     <div id="sheetStatus">送信先：開廷表 ／ 一番左のシート</div>
     <p id="sheetTrainingStatus" class="muted" role="status" hidden></p>
-  </section>
-  <section class="card settingsCard" aria-labelledby="trainingTitle">
-    <h2 id="trainingTitle">学習データの送信状況</h2>
+  </details>
+  <details class="card settingsCard" ><summary id="trainingTitle">学習データの送信状況</summary>
     <p>PCでの学習データ蓄積 <strong id="trainingEnabled">接続未確認</strong></p>
     <dl class="trainingDetails">
       <dt>未送信項目数</dt><dd id="trainingQueued">0</dd>
@@ -421,24 +465,52 @@ body.reviewMode .singleCard.manualCase{overflow-y:auto;justify-content:safe flex
     <button class="secondary" id="trainingSend" type="button">未送信データを送信</button>
     <p id="trainingHint" class="muted"></p>
     <p id="trainingMessage" role="status"></p>
-  </section>
-  <section class="card settingsCard" aria-labelledby="trafficTitle">
-    <h2 id="trafficTitle">通信量</h2>
+  </details>
+  <details class="card settingsCard" ><summary id="trafficTitle">通信量</summary>
     <label class="settingsField"><span>処理依頼</span><select id="trafficJob"></select></label>
     <p id="trafficTotals" role="status">記録はまだありません。</p>
     <dl id="trafficDetails"></dl>
     <p id="trafficUncertain"></p>
     <p id="trafficError" hidden>通信量の記録を保存・表示できませんでした。</p>
     <small>アプリが読み取れたHTTP本文の容量です。Googleのログイン画面、通信ヘッダー、暗号化、圧縮、通信切断時の実際の転送量は含みません。記録はこの端末に保存します。</small>
-  </section>
-  <section class="card settingsCard">
-    <h2>画像表示の診断</h2>
+  </details>
+  <details id="backupPanel" class="card settingsCard"><summary>作業のバックアップ</summary>
+<p>原本画像は含みません。個人情報を含むため「このiPhone内」に保存し、ファイルを照合してください。</p>
+<button id="saveBackup">ファイルに保存</button>
+<button class="secondary" id="checkBackup">保存を照合</button>
+<p id="backupInfo" role="status"></p>
+<button class="secondary" id="importBackup">内容を確認して復元</button>
+<button class="secondary" id="undoBackup" hidden>復元を取り消す</button></details>
+<details class="card settingsCard" open><summary>端末のデータ</summary><p id="savedCount"></p><p id="diagnostic"></p><button class="secondary" id="restoreAll">原本をまとめて選び直す</button>    <button class="secondary" id="clear">この端末の入力を消去</button></details>
+  <details class="card settingsCard" ><summary>画像表示の診断</summary>
     <button class="secondary" id="sendImageDiagnostics" type="button">診断情報をPCへ送信</button>
     <p id="imageCoverageDiagnostic" class="muted"></p>
     <p id="imageDiagnosticStatus" role="status"></p>
-  </section>
+  </details>
 </main>
 
+<main id="photoPage" hidden><div class="pageHead"><button id="leavePhoto" class="secondary">戻る</button><strong>写真全体の確認</strong></div>
+<section class="card"><h2 id="photoHeading"></h2><img id="paper" alt="原本"><div id="rowList"></div></section>
+<section class="card toolbar" id="manualReviewTools" hidden>
+    <p id="manualReason" role="status" style="width:100%;margin:0"></p>
+    <button id="manualOriginal" type="button" class="secondary">原本を確認</button>
+    <label for="manualReviewPhoto">手動確認が必要な写真</label>
+    <select id="manualReviewPhoto"></select>
+    <button class="secondary" id="manualGo" type="button">項目を確認</button>
+    <button class="secondary" id="manualAdd" type="button">事件行を追加</button>
+<p id="photoHint"></p><button id="manualComplete" type="button">この写真の確認を完了</button>
+    <div class="toolbar" id="manualPanelTools" hidden>
+      <label for="manualPanel">帳票候補</label>
+      <select id="manualPanel"></select>
+      <button class="secondary" id="manualShowPanel" type="button">原本で候補を表示</button>
+      <button class="secondary" id="manualUsePanel" type="button">この帳票候補を使う</button>
+    </div>
+</section>
+
+</main>
+<dialog id="editor"><h2>切り抜きの修正</h2><strong id="editHeading"></strong><canvas id="frameCanvas"></canvas><p>枠の端をドラッグして調整。画像は指で移動・拡大できます。</p><div class="toolbar"><button class="secondary" id="fitAll">全体</button><button class="secondary" id="fitCrop">枠を表示</button><button class="secondary" id="resetCrop">自動枠に戻す</button></div><div class="pair"><button id="cancelEdit" class="secondary">キャンセル</button><button id="saveEdit">保存して戻る</button></div></dialog>
+<input type="file" id="backupFile" hidden accept=".json,application/json"><div id="saveNotice" role="alert" hidden><strong>保存を確認できません</strong><p id="workSaveError"></p><p id="safeCount"></p><button id="saveRetry">保存を再試行</button><button id="saveEmergency" class="secondary">緊急退避</button><button class="secondary" id="checkEmergency">ファイルを照合</button><p id="emergencyInfo"></p></div>
+<input hidden multiple type="file" accept="image/*" id="batchInput"><div hidden id="recoverySummary" role="status" onclick="this.hidden=true"></div>
 <div id="toast" role="status"></div>
 <div id="reviewTop" aria-live="polite"><span id="reviewRemaining">残り 0</span><button id="exitReview">終了</button></div>
 
@@ -589,7 +661,7 @@ function stats(){
     });
   });
   $('count').textContent=
-    `${done} / ${total} 項目確認完了`;
+    `確認進捗　${done} / ${total}項目`;
   $('breakdown').textContent=
     `確認済み ${ok}・再チェック ${again}`;
   $('progress').style.width=
@@ -690,13 +762,153 @@ function manualReason(pi){
   if(!fieldOnly(p))reasons.push('事件行の確認が必要（写真全体の判定理由は未確定）');
   return reasons.join(' ／ ')||'各項目を確認してください';
 }
-function openManual(pi){
-  if(sending||!data[pi]?.manualReview||!photos[pi]?.file)return toast('対象の原本と確認データを開いてください。');
-  if(data[pi].skippedAt)return toast(manualReason(pi));
-  document.body.classList.remove('reviewMode');
-  renderManualTools();$('manualReviewPhoto').value=String(pi);renderManualPanels();
-  $('manualReviewTools').scrollIntoView({block:'center'});workChanged();
+let backTo=null;
+function closePhoto(){
+  $('photoPage').hidden=true;$('mainView').hidden=false;
+  if(backTo){const {mode,pi,ci,j,recheck,scroll}=backTo;
+    onlyRecheck=recheck;
+    const at=allItems().findIndex(x=>x.pi===pi&&x.ci===ci&&x.j===j);
+    if(at>=0)cursor=at;
+    document.body.classList.toggle('reviewMode',mode);
+    backTo=null;render();window.scrollTo(0,scroll)
+  }
 }
+$('leavePhoto').onclick=closePhoto;
+function openManual(pi){
+  const p=data[pi];
+  if(!p?.manualReview||sending||p.skippedAt)return toast('スキップを解除してから確認してください');
+  const a=allItems()[cursor];
+  backTo={mode:document.body.classList.contains('reviewMode'),pi:a?.pi,ci:a?.ci,j:a?.j,recheck:onlyRecheck,scroll:window.scrollY};
+  document.body.classList.remove('reviewMode');
+  $('mainView').hidden=true;$('photoPage').hidden=false;
+  renderManualTools();$('manualReviewPhoto').value=String(pi);renderManualPanels();
+  $('photoHeading').textContent=(pi+1)+'枚目 ／ '+p.cases.length+'事件';
+  $('rowList').replaceChildren(...p.cases.map((c,i)=>{
+    const row=document.createElement('button');row.className='rowLink';
+    row.textContent=(i+1)+'　'+(c.values[2]||'番号を確認')+'　'+c.values[1];
+    row.onclick=()=>{leaveForCheck();onlyRecheck=false;cursor=allItems().findIndex(x=>x.pi===pi&&x.ci===i);document.body.classList.add('reviewMode');render()};
+    return row
+  }));
+  $('manualAdd').hidden=!!p.layoutCandidates?.length&&!p.selectedPanel;
+  $('manualComplete').hidden=fieldOnly(p);
+  $('manualOriginal').hidden=!photos[pi]?.file;
+  $('manualGo').hidden=!p.cases.length;
+  $('photoHint').textContent=manualBlock(pi)||'原本の事件数と各行の対応を確認してください。';
+  const img=$('paper');img.hidden=true;
+  const file=photos[pi]?.file;
+  if(file)reviewPreview(file).then(({blob})=>{
+    if($('manualReviewPhoto').value!==String(pi)||$('photoPage').hidden)return;
+    if(img.src)URL.revokeObjectURL(img.src);img.src=URL.createObjectURL(blob);img.hidden=false;
+  }).catch(()=>{$('photoHint').textContent='原本を復旧してください。'});
+  window.scrollTo(0,0);
+}
+function leaveForCheck(){
+  $('photoPage').hidden=true;$('mainView').hidden=false;backTo=null;
+}
+function pendingPhotos(){
+  $('startReview').textContent=cursor>0?'確認を続ける':'確認開始';
+  const rows=data.flatMap((p,i)=>{
+    if(!p.manualReview||p.skippedAt||fieldOnly(p)||(p.manualComplete&&!manualBlock(i)))return [];
+    const b=document.createElement('button');b.className='rowLink';
+    b.textContent=(i+1)+'枚目　'+(p.layoutCandidates?.length&&!p.selectedPanel?'帳票を選ぶ':!p.cases.length?'原本から事件を確認':'事件行を照合')+'　›';
+    b.onclick=()=>openManual(i);return [b]
+  });
+  $('pendingList').replaceChildren(...rows);$('pendingGroup').hidden=!rows.length;
+  $('pendingTitle').textContent='写真全体の確認　'+rows.length+'枚';
+}
+$('batchInput').onchange=async e=>{
+  const files=Array.from(e.target.files);e.target.value='';
+  if(!files.length)return;
+  $('recoverySummary').hidden=false;$('recoverySummary').textContent='原本を照合中…';
+  try{$('recoverySummary').textContent=await window.restoreBatch(files)}
+  catch(err){$('recoverySummary').textContent=err.message}
+};
+function attachEditor(item,report){
+  const {pi,ci,j,c,col}=item,box=crops[pi]?.cases?.[ci]?.[j];
+  const open=$('cropLaunch');
+  open.onclick=async()=>{
+    if(!window.reviewAvailable?.())return;
+    const file=photos[pi]?.file;
+    if(!file)return;
+    const dlg=$('editor'),cn=$('frameCanvas'),ctx=cn.getContext('2d'),img=new Image();
+    let url;
+    try{url=URL.createObjectURL((await reviewPreview(file)).blob);img.src=url;await img.decode()}
+    catch{toast('原本の読み込みに失敗しました');return}
+    finally{if(url)URL.revokeObjectURL(url)}
+    if(open!==$('cropLaunch')||photos[pi]?.file!==file)return;
+    $('editHeading').textContent=(pi+1)+'枚目・'+(ci+1)+'行目 ／ '+col+'列 '+names[j];
+    dlg.querySelector('p').textContent='枠の端をドラッグして調整。画像は指で移動・拡大できます。';dlg.showModal();const W=img.naturalWidth,H=img.naturalHeight;
+    const init=c.manualCrops?.[j]||box;
+    let rect=adjustedTrainingCrop(init,moved[moveId(item)],!!c.manualCrops?.[j]||exactReviewCrop(c,col))||init||c.reviewContext||[.1,.3,.8,.4];
+    let zoom=1,dx=0,dy=0,gesture=null,reset=false;
+    const initialRect=JSON.stringify(rect);const pts=new Map(),limit=(v,a,b)=>Math.max(a,Math.min(v,b));
+    const fit=()=>Math.min(cn.width/W,cn.height/H);
+    function paint(){
+      const s=fit()*zoom,w=W*s,h=H*s;
+      dx=limit(dx,Math.min(0,cn.width-w),Math.max(0,cn.width-w));
+      dy=limit(dy,Math.min(0,cn.height-h),Math.max(0,cn.height-h));
+      ctx.fillStyle='#101d31';ctx.fillRect(0,0,cn.width,cn.height);ctx.drawImage(img,dx,dy,w,h);
+      const [x,y,r,b]=edges();
+      ctx.fillStyle='#06172b88';ctx.beginPath();ctx.rect(0,0,cn.width,cn.height);ctx.rect(x,y,r-x,b-y);ctx.fill('evenodd');
+      ctx.strokeStyle='#26e4c3';ctx.lineWidth=4;ctx.strokeRect(x,y,r-x,b-y);
+      ctx.fillStyle='#fff';for(const i of [x,r])for(const k of [y,b]){ctx.beginPath();ctx.arc(i,k,12,0,7);ctx.fill();ctx.stroke()}
+    }
+    function edges(){const [x,y,w,h]=rect,s=fit()*zoom;return [dx+x*W*s,dy+y*H*s,dx+(x+w)*W*s,dy+(y+h)*H*s]}
+    function center(full=false){
+      cn.width=cn.clientWidth*2;cn.height=cn.clientHeight*2;
+      const [x,y,w,h]=rect;
+      zoom=full?1:limit(.72*Math.min(cn.width/(W*w),cn.height/(H*h))/fit(),1,40);
+      dx=cn.width/2-W*fit()*zoom*(full?.5:x+w/2);
+      dy=cn.height/2-H*fit()*zoom*(full?.5:y+h/2);paint()
+    }
+    center();$('fitAll').onclick=()=>center(true);$('fitCrop').onclick=()=>center();
+    $('resetCrop').hidden=!validManual(box);
+    $('resetCrop').onclick=()=>{rect=box.slice();reset=true;center()};
+    const point=e=>{const b=cn.getBoundingClientRect();return [(e.clientX-b.left)*cn.width/b.width,(e.clientY-b.top)*cn.height/b.height]};
+    function start(){
+      if(!pts.size){gesture=null;return}
+      const [[x,y],q]=pts.values(),[l,t,r,b]=edges(),edge=(a,b,c)=>Math.min(Math.abs(a-b),Math.abs(a-c))<44?(Math.abs(a-b)<Math.abs(a-c)?-1:1):0;
+      gesture={x,y,dx,dy,zoom,rect,reset,ex:y>=t-44&&y<=b+44?edge(x,l,r):0,ey:x>=l-44&&x<=r+44?edge(y,t,b):0,
+        dist:q?Math.max(1,Math.hypot(x-q[0],y-q[1])):0,mx:q?(x+q[0])/2:x,my:q?(y+q[1])/2:y}
+    }
+    cn.onpointerdown=e=>{if(pts.size>=2)return;cn.setPointerCapture(e.pointerId);pts.set(e.pointerId,point(e));start()};
+    cn.onpointermove=e=>{
+      if(!pts.has(e.pointerId))return;pts.set(e.pointerId,point(e));
+      const [[x,y],q]=pts.values(),g=gesture;
+      if(q){
+        zoom=limit(g.zoom*Math.hypot(x-q[0],y-q[1])/g.dist,1,60);
+        dx=(x+q[0])/2-(g.mx-g.dx)*zoom/g.zoom;dy=(y+q[1])/2-(g.my-g.dy)*zoom/g.zoom
+      }else if(g.ex||g.ey){
+        let [l,t,w,h]=g.rect,r=l+w,b=t+h;
+        const u=(x-g.x)/(W*fit()*zoom),v=(y-g.y)/(H*fit()*zoom);
+        if(g.ex<0)l=limit(l+u,0,r-.001);if(g.ex>0)r=limit(r+u,l+.001,1);
+        if(g.ey<0)t=limit(t+v,0,b-.001);if(g.ey>0)b=limit(b+v,t+.001,1);
+        rect=[l,t,r-l,b-t];reset=false
+      }else{dx=g.dx+x-g.x;dy=g.dy+y-g.y}
+      paint()
+    };
+    cn.onlostpointercapture=cn.onpointerup=cn.onpointercancel=e=>{
+      if(!pts.delete(e.pointerId))return;
+      if(e.type!=='pointerup'){rect=gesture.rect;reset=gesture.reset;paint()}
+      start()
+    };
+    $('cancelEdit').onclick=()=>dlg.close();
+    $('saveEdit').onclick=async()=>{
+      if(pts.size){pts.clear();gesture=null;paint();$('editor').querySelector('p').textContent='枠を確認し、もう一度保存してください。';return}
+      if(!validManual(rect)||data[pi]?.cases[ci]!==c||file!==photos[pi]?.file)return;
+      if(!reset&&validManual(init)&&JSON.stringify(rect)===initialRect){dlg.close();return}
+      if(!reset&&!validManual(init)&&JSON.stringify(rect)===initialRect)return alert('対象の文字に合わせて枠の端を動かしてください。');
+      if(!reset&&!validManual(init)&&!confirm('枠内に対象の文字が収まっていますか？'))return;
+      c.manualCrops??=[];c.manualCrops[j]=reset?null:rect.slice();
+      delete moved[moveId(item)];delete c.originalChecks?.[j];c.status[j]=0;
+      data[pi].manualComplete=false;cropViewport=null;
+      dlg.close();render();
+      window.reviewSaving=true;$('mainView').inert=$('reviewTop').inert=true;
+      const ok=await window.flushReview();window.reviewSaving=false;if(window.reviewAvailable())$('mainView').inert=$('reviewTop').inert=false;if(ok)report(0);
+    };
+  }
+}
+
 $('manualOriginal').onclick=()=>{
   const pos=$('manualReviewPhoto').value;
   if(pos!=='')showManualOriginal(Number(pos),null,()=>$('manualReviewPhoto').value===pos);
@@ -717,7 +929,7 @@ function renderManualPanels(){
   const pos=$('manualReviewPhoto').value;
   $('manualReason').textContent=pos===''?'':manualReason(Number(pos));
   const photo=data[Number($('manualReviewPhoto').value)];
-  const panels=photo?.layoutCandidates||[];
+  const panels=photo?.layoutCandidates||[];if(pos!==''&&photo){$('manualAdd').hidden=!!panels.length&&!photo.selectedPanel;$('photoHint').textContent=manualBlock(Number(pos))||'事件数と各行を照合し、写真の確認を完了してください。'}
   const select=$('manualPanel');
   const previous=$('manualPanelTools').dataset.photo===$('manualReviewPhoto').value ? select.value : '';
   $('manualPanelTools').dataset.photo=$('manualReviewPhoto').value;
@@ -752,7 +964,7 @@ $('manualUsePanel').onclick=()=>{
   if(photo.cases.length){
     // A single candidate can be confirmed without replacing the rows already under review.
     if(photo.layoutCandidates.length!==1 || !selected.id)return;
-    photo.selectedPanel=selected.id;
+    photo.selectedPanel=selected.id;$('manualAdd').hidden=false;
     photo.manualComplete=false;
     save();
     render();
@@ -781,6 +993,7 @@ function navigateManual(add){
   if(!photo?.manualReview || photo.skippedAt || sending || !photos[pi])return;
   if(add&&photo.layoutCandidates?.length&&!photo.selectedPanel)return alert('先に帳票候補を確認してください。');
   if(add && (photo.cases.length>=500||!confirm('原本に未登録の事件がある場合だけ追加してください。事件行を追加しますか？')))return;
+  if(add||photo.cases.length)leaveForCheck();
   if(add){
     photo.cases.push({...newCase(),addedManually:true});
     photo.manualComplete=false;
@@ -825,7 +1038,7 @@ $('manualComplete').onclick=()=>{
   const why=manualBlock(Number(position));
   if(why){alert(why);if(!photo.layoutCandidates?.length||photo.selectedPanel)navigateManual(false);return;}
   if(!confirm(photo.cases.length?'原本と照合し、対象帳票・事件行の過不足・各項目の対応を確認しましたか？':'原本に登録対象の事件がないことを確認しましたか？'))return;
-  photo.manualComplete=true;
+  photo.manualComplete=true;closePhoto();
   if(photo.selectedPanel)photo.panelCompletedAt=Date.now();
   save();
   render();
@@ -910,7 +1123,7 @@ let cropImageCache, cropViewport;
 function reviewPreview(original) {
   if (previewOriginal!==original) {
     previewOriginal=original;
-    previewJPEG=window.docStudioPreviewJPEG(original);
+    previewJPEG=window.docStudioPreviewJPEG(original).catch(e=>{if(previewOriginal===original)previewOriginal=previewJPEG=null;throw e});
   }
   return previewJPEG;
 }
@@ -943,6 +1156,7 @@ function loadCropImage(file, refresh) {
   return ready;
 }
 function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
+  $('cropLaunch').hidden=false;
   releaseCropImage();
   const photo=photos[item.pi];
   const box=context?item.c.reviewContext:
@@ -966,9 +1180,17 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
     $('cropTools').hidden=true;
     message.textContent=text;
     missing.classList.remove('hidden');
-    $('retryCrop').hidden=false;
-    $('fetchCropOriginal').hidden=false;
-    $('selectCropOriginal').hidden=false;
+    $('cropLaunch').hidden=true;message.textContent='原本を照合中…';
+    const recover=async()=>{
+      if(!window.restoreLocalPhoto)await new Promise(r=>setTimeout(r,500));
+      if($('singleCrop')!==canvas)return;
+      const restored=await window.restoreLocalPhoto?.(item.pi,sources[item.pi]);
+      if($('singleCrop')!==canvas)return;
+      if(restored){render();return}
+      message.textContent='原本を表示できません。通信と依頼情報を確認してください。';
+      $('selectCropOriginal').hidden=!window.canRestoreBatch?.(item.pi);
+    };
+    if(document.body.classList.contains('reviewMode'))recover();else message.textContent='原本の読み込み待ち';
   };
   if(!(photo?.file instanceof Blob)||!photo.file.size){showProblem('端末に原本の画像データがありません。','missing');return;}
   canvas.classList.add('hidden');
@@ -1082,56 +1304,9 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
     if(format==='mpo-primary')diagnostic('ready');
     canvas.addEventListener('contextlost',()=>showProblem('切り抜き画像の表示が中断されました。','canvas'),{once:true});
 
-    const edit=$('editCrop');
-    const manual=data[item.pi]?.manualReview===true;
-    $('cropTools').hidden=context||(!crops[item.pi]?.cases?.[item.ci]?.[item.j]&&!item.c.manualCrops?.[item.j]);
     const pointers=new Map();
-    let gesture, tap, tapStart, editing=editOnLoad&&!context;
-    function updateCropTools(){
-      edit.setAttribute('aria-pressed',String(editing));
-      edit.textContent=editing?'切り抜き位置の修正を終了':'切り抜き位置を修正';
-      $('enlargeCrop').disabled=!editing;
-      $('shrinkCrop').disabled=!editing;
-      canvas.dataset.editing=String(editing);
-      $('cropEditHint').hidden=!editing;
-      $('manualCropAxes').hidden=!manual||!editing;
-    }
-    updateCropTools();
-
-    edit.onclick=()=>{
-      if(pointers.size)return;
-      editing=!editing;
-      view=initialView();
-      remember();
-      tap=null;
-      updateCropTools();
-      paint();
-    };
-    function resizeCrop(widthFactor,heightFactor){
-        if(!editing||pointers.size)return;
-        const cr=[(base.x+offset[0]*width)/width,(base.y+offset[1]*height)/height,base.w/width,base.h/height];
-        const w=clamp(cr[2]*widthFactor,Math.min(1,10/width),1);
-        const h=clamp(cr[3]*heightFactor,Math.min(1,10/height),1);
-        item.c.manualCrops ??= [];
-        item.c.manualCrops[item.j]=[clamp(cr[0]+(cr[2]-w)/2,0,1-w),clamp(cr[1]+(cr[3]-h)/2,0,1-h),w,h];
-        delete moved[key];
-        saveMoves();
-        save();
-        canvas.dispatchEvent(new Event('courtcut-preview-moved',{bubbles:true}));
-        if($('singleCrop')===canvas){
-          canvas.replaceWith(canvas.cloneNode(false));
-          showCrop(item,true,false,true);
-        }
-    }
-    $('enlargeCrop').onclick=()=>resizeCrop(1.18,1.18);
-    $('shrinkCrop').onclick=()=>resizeCrop(1/1.18,1/1.18);
-    const axes=$('manualCropAxes');
-    if(axes){
-      for(const button of axes.querySelectorAll('button')){
-        button.onclick=()=>resizeCrop(Number(button.dataset.width),Number(button.dataset.height));
-      }
-    }
-
+    let gesture,tap,tapStart;
+    const editing=false;
     function focus(){
       const [a,b]=pointers.values();
       const rect=canvas.getBoundingClientRect();
@@ -1220,6 +1395,7 @@ function render(){
   releaseCropImage=()=>{};
   stats();
   renderSkippedPhotos();
+  pendingPhotos();
   workChanged();
   renderManualTools();
 
@@ -1261,7 +1437,7 @@ function render(){
           :data.some(photo=>!photo.skippedAt&&photo.manualReview&&!photo.manualComplete)?'手動確認が必要な写真があります'
           :onlyRecheck?'再チェック対象の確認が終了しました'
           :data.some(p=>p.skippedAt)?'表示できる写真の確認が終了しました':'すべての項目を表示しました'}</h2>
-        <p>確認結果は保存されています。</p>
+        <p>確認状態は設定で確認できます。</p>
         <div class="toolbar" style="justify-content:center">
           ${streamPending?'':fullyReviewed
             ?'<button id="sendSheetHere">スプレッドシートに書き込み</button>'
@@ -1300,36 +1476,21 @@ function render(){
         ${col}列・${names[j]}
       </div>
       <div class="cropLabel" id="cropLabel">${col}列 / ${j<3?names[j]:j===3?'上段当事者':'下段当事者'}</div>
-      ${photo||box||c.reviewContext
+      ${true
         ?'<canvas id="singleCrop" class="singleCrop hidden" aria-labelledby="cropLabel"></canvas>'
         :''}
-      <div class="cropTools" id="cropTools" hidden>
-        <div id="manualCropAxes" class="toolbar" hidden>
-          <button type="button" data-width="1.18" data-height="1">幅を広げる</button>
-          <button type="button" data-width="0.85" data-height="1">幅を狭める</button>
-          <button type="button" data-width="1" data-height="1.18">高さを広げる</button>
-          <button type="button" data-width="1" data-height="0.85">高さを狭める</button>
-        </div>
-        <button type="button" class="secondary" id="editCrop" aria-pressed="false">切り抜き位置を修正</button>
-        <button type="button" class="secondary" id="enlargeCrop">枠を広げる</button>
-        <button type="button" class="secondary" id="shrinkCrop">枠を狭める</button>
-        <p class="muted" id="cropEditHint" hidden>画像を動かすと、表示する切り抜き範囲が変わります。</p>
-      </div>
-      ${c.reviewContext&&box?'<button type="button" class="secondary" id="toggleReviewContext" aria-pressed="false">事件行全体を見る</button>':''}
-      ${cropError&&!c.manualCrops?.[j] ? `<p class="muted" role="status">${col==='E'?'事件番号の検出エラー':'切り抜き範囲の検出エラー'}。原本を確認し、必要な範囲を指定してください。</p>` :
-        col==='E'&&c.docketTextReview ? '<p class="muted" role="status">事件番号の読み取りを確認してください。</p>' :
-        c.regionReview?.includes(col)&&!c.manualCrops?.[j] ? '<p class="muted">切り抜き範囲の確認が必要です。事件行全体や原本で文字を確認できます。</p>' : ''}
+      <div id="cropTools" hidden><button id="editCrop"></button><button id="enlargeCrop"></button><button id="shrinkCrop"></button><span id="cropEditHint"></span><div id="manualCropAxes"></div></div>
       <div id="cropMissing" class="cropMissing">
         <span id="cropMessage">
         ${!photo
           ?'原本写真が未読み込みです'
           :box?'原本から切り抜きを読み込み中…':'切り抜き位置が未設定です'}
         </span>
-        <button type="button" class="secondary" id="retryCrop" hidden>原本から再読み込み</button>
-        <button type="button" class="secondary" id="fetchCropOriginal" hidden>PCから原本を取得</button>
-        <button type="button" class="secondary" id="selectCropOriginal" hidden>原本を選び直す</button>
-        <input id="cropOriginalInput" type="file" accept="image/*" hidden>
+        <button type="button" id="selectCropOriginal" hidden>原本をまとめて選択</button>
       </div>
+      <div class="reviewTools"><button type="button" class="secondary" id="cropLaunch">切り抜き範囲を修正</button>
+      ${c.reviewContext&&box?'<button class="secondary" id="toggleReviewContext">事件行</button>':''}</div>
+      <label id="issueHint" hidden></label>
       <label for="singleText"
         style="display:block;margin:16px 0 8px;font-weight:700">
         文字起こし（修正可能）
@@ -1356,39 +1517,10 @@ function render(){
       </div>
     </section>`;
 
-  if(data[pi].manualReview){
-    $('workspace').querySelector('.singleCard').classList.add('manualCase');
-    const back=document.createElement('button');
-    back.id='manualReturn';back.textContent=(pi+1)+'枚目・'+(ci+1)+'行目 ／ 写真の確認・完了';
-    back.onclick=()=>openManual(pi);
-    $('cropLabel').before(back);
-  }
+  $('reviewRemaining').textContent=(pi+1)+' / '+photos.length+'枚　'+(ci+1)+'行目';
+  $('cropLabel').textContent=col+'列 ／ '+names[j]+(needsWork(pi,ci,j)?'　要確認':'');
   showCrop(item,false,context);
-  if(data[pi].manualReview || cropError){
-    const capture=document.createElement('button');
-    capture.type='button';
-    capture.className='secondary';
-    capture.textContent='表示範囲を切り抜きに設定';
-    $('singleCrop')?.after(capture);
-    capture.onclick=()=>{
-      const canvas=$('singleCrop');
-      const [x,y,w,h]=(canvas?.dataset.sourceView || '').split(',').map(Number);
-      const [width,height]=(canvas?.dataset.imageSize || '').split(',').map(Number);
-      if(![x,y,w,h,width,height].every(Number.isFinite)||!width||!height)return;
-      const left=Math.max(0,x),top=Math.max(0,y);
-      const right=Math.min(width,x+w),bottom=Math.min(height,y+h);
-      if(right<=left || bottom<=top)return;
-      if(!confirm('現在表示している範囲を、この項目の切り抜きとして保存しますか？'))return;
-      c.manualCrops ??= [];
-      c.manualCrops[j]=[left/width,top/height,(right-left)/width,(bottom-top)/height];
-      delete moved[moveId(item)];
-      c.status[j]=0;
-      data[pi].manualComplete=false;
-      reportConfirmation(0);
-      save();
-      render();
-    };
-  }
+  attachEditor(item,reportConfirmation);
   const toggle=$('toggleReviewContext');
   if(toggle)toggle.onclick=()=>{
     context=!context;
@@ -1398,42 +1530,7 @@ function render(){
     canvas.replaceWith(canvas.cloneNode(false));
     showCrop(item,false,context);
   };
-  $('retryCrop').onclick=async()=>{
-    const button=$('retryCrop');
-    try{
-      if(!photos[pi] || $('singleCrop')?.dataset.restoreStage==='blob-read'){
-        const originals=await window.docStudioRecoverOriginal?.(pi,sources[pi]);
-        if($('retryCrop')!==button)return;
-        if(!originals){$('cropMessage').textContent='保存済みの原本と照合結果の対応を確認できませんでした。';return;}
-        loadPhotoFiles(originals,true);
-        return;
-      }
-      // Replace only the preview element. The editor, cursor and review state stay intact.
-      const canvas=$('singleCrop');
-      canvas.replaceWith(canvas.cloneNode(false));
-      showCrop(item,true,context);
-    }catch{
-      if($('retryCrop')===button)$('cropMessage').textContent='端末に保存した原本を再読み込みできませんでした。';
-    }
-  };
-  const repair=async(origin,file)=>{
-    const message=$('cropMessage');
-    message.textContent=origin==='drive'?'PCに保存した原本を確認しています…':'選んだ原本を照合しています…';
-    try{
-      const original=await window.docStudioRepairPhoto?.(pi,sources[pi],origin,file);
-      if(!original)throw Error('原本を復元できませんでした。');
-      if($('cropMessage')===message)render();
-    }catch(error){
-      if($('cropMessage')===message)message.textContent=error.message;
-    }
-  };
-  $('fetchCropOriginal').onclick=()=>repair('drive');
-  $('selectCropOriginal').onclick=()=>$('cropOriginalInput').click();
-  $('cropOriginalInput').onchange=event=>{
-    const file=event.target.files[0];
-    if(file)repair('file',file);
-  };
-
+  $('selectCropOriginal').onclick=()=>$('batchInput').click();
   $('reviewBack').disabled=cursor<=0;
   $('reviewBack').onclick=()=>{
     cursor=Math.max(0,cursor-1);
@@ -1503,11 +1600,13 @@ function render(){
     $('markAgain').classList.remove('selected');
   });
 
-  function mark(s){
+  async function mark(s){
+    if(window.reviewSaving||!window.reviewAvailable?.())return toast('保存先を確認中です');
+    if(!$('singleCrop')?.dataset.imageSize || $('singleCrop').classList.contains('hidden'))return toast('原本の表示を確認してください');
     if(s===1 && j===2 && !completeNumber(c.values[j]))return alert('元号・年・事件記号・第・番号・号を原本で確認してください。');
     if(s===1 && problem(pi,ci,j) && !validManual(c.manualCrops?.[j])){
       if(!$('singleCrop')?.dataset.imageSize || $('singleCrop').classList.contains('hidden'))return alert('原本の表示後に確認してください。');
-      if(!confirm('原本で対象事件・項目と文字列（空欄を含む）を確認しましたか？ 切り抜きを保存する場合はキャンセルし「表示範囲を切り抜きに設定」を使用してください。'))return;
+      if(!confirm('原本で対象事件・項目と文字列（空欄を含む）を確認しましたか？ 切り抜きを保存する場合はキャンセルし「切り抜き範囲を修正」を使用してください。'))return;
       (c.originalChecks??={})[j]=c.values[j];
     }
     if(data[pi].manualReview && s===2)data[pi].manualComplete=false;
@@ -1524,9 +1623,15 @@ function render(){
     c.reviewTimes ??= [];
     c.reviewTimes[j]=Date.now();
     if(fieldOnly(data[pi]))data[pi].manualComplete=!manualBlock(pi);
-    reportConfirmation(s);
-    save();
-    stats();
+    window.reviewSaving=true;
+    $('mainView').inert=$('reviewTop').inert=true;
+    const before=cursor;
+    const verified=await window.flushReview();
+    window.reviewSaving=false;
+    if(!verified){if(window.reviewAvailable())$('mainView').inert=$('reviewTop').inert=false;return}
+    $('mainView').inert=$('reviewTop').inert=false;
+    reportConfirmation(s);save();stats();
+    if(cursor!==before||data[pi]?.cases[ci]!==c)return;
 
     const nextItems=allItems();
 
@@ -1915,13 +2020,16 @@ $('download').onclick=()=>{
 };
 
 /* 確認モード */
+$('openSettings').addEventListener('click',()=>{$('restoreAll').hidden=!photos.some((_,i)=>window.canRestoreBatch?.(i))});
+$('restoreAll').onclick=()=>$('batchInput').click();
 $('startReview').onclick=()=>{
+  if(!window.reviewAvailable?.())return toast('作業データの復元中です');
   if(!photos.length){alert('先に原本写真を追加してください');return;}
   const item=document.querySelector(
     '#workspace .singleCrop, #workspace #cropMissing'
   );
 
-  if(!item){
+  if(!item&&!document.querySelector(".doneMessage")){
     alert('先に写真とJSONを読み込んでください');
     return;
   }
@@ -1979,6 +2087,7 @@ async function gasSend(secret, groups, sourceIds){
 }
 
 function validateBeforeSend(){
+  if(!window.reviewAvailable?.()||window.reviewSaving)throw Error('保存を確認してから送信してください。');
   const active=[];
   let skippedUnreviewed=0;
   let skippedEmpty=0;
@@ -2029,6 +2138,7 @@ function setSheetStatus(message){
 
 /* スプレッドシート送信：実際のC～G列を照合して未登録の事件のみ追加 */
 $('sendSheet').onclick=async()=>{
+  if(!window.reviewAvailable?.()||!await window.flushReview())return;
   if(sending)return;
   if(streamPending){alert('次の写真を処理中です。全写真の結果が確定してから送信してください。');return;}
   if(data.some(photo=>!photo.skippedAt&&photo.manualReview&&!photo.manualComplete)){
@@ -2111,7 +2221,7 @@ function reviewSourceId(item) {
 }
 
 window.courtCutReview = Object.freeze({
-  openManual,manualReason,resetInputs,
+  render,skipType,openManual,manualReason,resetInputs,
   renderSkippedPhotos,
   photoIsSkipped: index => Boolean(data[index]?.skippedAt),
   setRetryStatus(index,status){if(data[index]?.skippedAt){data[index].retryStatus=status;save();renderSkippedPhotos();}},
@@ -2207,6 +2317,6 @@ render();
 </script>
 <script src="traffic.js?v=1"></script>
 <script src="photo-work.js?v=1"></script>
-<script src="remote.js?v=30"></script>
+<script src="remote.js?v=32"></script>
 </body>
 </html>

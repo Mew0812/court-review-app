@@ -39,12 +39,13 @@
   const writeMany = entries => new Promise((resolve, reject) => {
     const transaction = db.transaction('state', 'readwrite');
     const state=transaction.objectStore('state');
-    for(const [key,value] of entries) {
-      if(value===undefined)state.delete(key);
-      else state.put(value,key);
-    }
-    transaction.oncomplete = resolve;
-    transaction.onabort = transaction.onerror = () => reject(transaction.error);
+    let failure;
+    transaction.oncomplete=resolve;
+    transaction.onerror=e=>{failure=e.target.error||transaction.error};
+    transaction.onabort=()=>reject(failure||transaction.error||new DOMException('中断','AbortError'));
+    try{for(const [key,value] of entries){
+      if(value===undefined)state.delete(key);else state.put(value,key)
+    }}catch(e){failure=e;try{transaction.abort()}catch{}reject(e)}
   });
   const write = (key,value) => writeMany([[key,value]]);
   const persist = () => write('jobs', jobs);
@@ -196,6 +197,14 @@
       return {p,asset,label,detail};
     });
     const progress=el('remoteProgress');
+    const summary=el('pcSummary');
+    if(summary){
+      const total=owner.assets.length,done=counts.success+counts.failed+manual.size;
+      summary.hidden=false;
+      el('pcTotal').textContent=done+' / '+total+'枚';
+      el('nOk').textContent=counts.success;el('nCheck').textContent=manual.size;el('nBad').textContent=counts.failed;
+      el('connectionDetails').open=done<total&&!received.size&&!job.received;
+    }
     progress.textContent='送信 '+owner.assets.length+'枚 ／ PC処理成功 '+counts.success+
       '枚 ／ PC処理失敗 '+counts.failed+'枚 ／ iPhone受信 '+received.size+
       '枚 ／ PC処理中 '+counts.processing+'枚 ／ 処理待ち '+counts.waiting+'枚'+
@@ -233,7 +242,7 @@
   }
   function hidePhotoProgress(){
     if(!el('remoteProgress'))return;
-    el('remoteProgress').hidden=true;
+    if(el('pcSummary'))el('pcSummary').hidden=true;el('remoteProgress').hidden=true;
     el('remotePhotoProgress').hidden=true;
     el('remotePhotoProgress').open=false;
     el('remoteRefresh').hidden=true;
@@ -326,7 +335,7 @@
       file=await (await media(response.id,scope)).blob();
       transfer=[request,response].filter(Boolean).map(item=>({id:item.id,scope}));
     }
-    if(!(file instanceof Blob) || file.size!==asset.size || await hex(await file.arrayBuffer())!==expected){
+    if(!await matches(file,asset,expected)){
       throw new RemoteError('原本のサイズまたはハッシュが一致しません。元の原本を選んでください。');
     }
     if(activeSource!==sourceName || review.snapshot().sources[index]!==source){
@@ -349,20 +358,146 @@
     const files=review.photoFiles();
     if (!sameOrder(files,photoOrder)) photoOrder=files;
   }
-  const workError=()=>{el('workSaveError').hidden=false;};
-  function saveWork(inputs=false) {
-    if (!workReady || restoring || clearing) return Promise.resolve();
-    const entries=[['workspace',structuredClone({source:activeSource,review:review.snapshot()})]];
-    if(inputs)entries.push(['workspaceFiles',structuredClone({files:review.photoFiles(),texts:textOrder,
-      type:inputType,pairs:confirmedPairs,combinedPending})]);
-    const source=activeSource;
+  let blocked=false,needFiles=false,revision=0,remembered=[],metaKey='',lastSafe='',saving=0;
+  const workError=e=>{
+    el('diagnostic').textContent='補助処理を確認してください（'+(e?.name||'Error')+'）。作業保存の判定とは別です。';
+  };
+  function failWork(e,stage){
+    blocked=true;
+    const why=({QuotaExceededError:'このサイトの保存容量の上限に達しました。',AbortError:'保存処理が中断されました。',DataCloneError:'画像または作業情報を複製できません。',InvalidStateError:'保存先を利用できません。',NotReadableError:'保存したファイルを読み出せません。',TransactionInactiveError:'保存処理が途中で終了しました。'})[e?.name]||'保存結果を確認できません。';
+    el('workSaveError').textContent=why+' '+stage+' / '+(e?.name||'Error')+'。画面を閉じずに再試行してください。';
+    el('saveNotice').hidden=false;
+    el('safeCount').textContent=lastSafe?'前回照合済み '+lastSafe:'保存済み件数は未確認です';
+    for(const id of ['mainView','settingsView','reviewTop','photoPage','editor'])el(id).inert=true;
+  }
+  const tally=reviewState=>reviewState.data.reduce((sum,p)=>sum+(p.skippedAt?0:p.cases.reduce((n,c)=>n+c.status.filter((x,j)=>x>0&&!review.skipType(c,j)).length,0)),0)+'項目';
+  const inputMeta=()=>JSON.stringify([inputType,confirmedPairs,combinedPending,textOrder.map(f=>[f.name,f.size,f.lastModified])]);
+  function saveWork(inputs=false,verify=false,retry=false){
+    if(inputs)needFiles=true;
+    if(!workReady||restoring||clearing){
+      if(verify)return Promise.reject(new DOMException('復元中','InvalidStateError'));
+      return Promise.resolve();
+    }
+    const serial=++revision,source=activeSource;
+    let stage='作業情報';
     const pending=workWrites.catch(()=>{}).then(async()=>{
-      if(!clearing && (!source || !await discarded({name:source})))await writeMany(entries);
-    });
+      if(blocked&&!retry)throw new DOMException('未保存','AbortError');
+      if(clearing||source!==activeSource) {
+        if(verify)throw new DOMException('作業切替','AbortError');
+        return;
+      }
+      if(source&&await discarded({name:source}))throw new DOMException('依頼切替','AbortError');
+      if(source!==activeSource||clearing)throw new DOMException('対象変更','AbortError');
+      const snapshot={source,review:structuredClone(review.snapshot())},entries=[['workspace',snapshot]];
+      const files=review.photoFiles(),meta=inputMeta(),changed=needFiles&&(!sameOrder(files,remembered)||meta!==metaKey||!sameOrder(textOrder,rememberedTexts));
+      if(changed){
+        stage='原本と作業情報';
+        entries.push(['workspaceFiles',{files,texts:textOrder.slice(),type:inputType,pairs:structuredClone(confirmedPairs),combinedPending}]);
+      }
+      await writeMany(entries);
+      if(changed){remembered=files;rememberedTexts=entries[1][1].texts;metaKey=meta}
+      if(serial===revision)needFiles=false;
+      if(verify||retry){
+        stage='保存後の読み戻し';
+        const stored=await read('workspace');
+        if(JSON.stringify(stored)!==JSON.stringify(snapshot))throw new DOMException('保存結果不一致','ReadbackError');
+        lastSafe=tally(stored.review);
+        el('savedCount').textContent='保存照合済み '+lastSafe;
+      }
+    }).catch(e=>{if(!blocked||retry)failWork(e,stage);throw e});
     workWrites=pending;
-    pending.catch(workError);
+    pending.catch(()=>{});
     return pending;
   }
+  let rememberedTexts=[];
+  window.flushReview=async()=>{
+    if(!workReady||restoring||clearing||blocked)return false;
+    try{await saveWork(false,true);return true}catch{return false}
+  };
+  window.reviewAvailable=()=>workReady&&!restoring&&!clearing&&!blocked;
+  el('saveRetry').onclick=async()=>{
+    el('saveRetry').disabled=true;
+    try{
+      if(!workReady)throw new DOMException('起動処理','InvalidStateError');
+      await saveWork(true,true,true);
+      blocked=false;
+      el('saveNotice').hidden=true;
+      for(const id of ['mainView','settingsView','reviewTop','photoPage','editor'])el(id).inert=false;
+      review.render();
+      await queueReviewSnapshot().catch(workError);
+    }catch(e){if(!workReady)failWork(e,'復元中')}
+    finally{el('saveRetry').disabled=false}
+  };
+
+
+  const attempts=new Map();
+  const matches=async(f,asset,hash)=>{
+    try{if(!f?.size||f.size!==asset?.size||!hash||await hex(await f.arrayBuffer())!==hash)return false;
+      const url=URL.createObjectURL((await window.docStudioPreviewJPEG(f)).blob);
+      try{const img=new Image();img.src=url;await img.decode();return img.naturalWidth>0}finally{URL.revokeObjectURL(url)}
+    }catch{return false}
+  };
+  async function autoRepair(i,src){
+    const key=activeSource+':'+i+':'+src;
+    if(attempts.has(key)){const last=attempts.get(key);if(!last.finished)return last;if(Date.now()-last.finished<30000)return false}
+    const work=(async()=>{
+      const bound=await boundPhoto(i,src);
+      if(!bound)return false;
+      const {job,saved}=bound,asset=saved.assets[i],sha=job?.uploaded?.[asset?.key];
+      if(!sha)return false;
+      const current=()=>activeSource===job.name&&review.snapshot().sources[i]===src&&!clearing&&!blocked;
+      for(const file of [asset.file,(await read('workspaceFiles').catch(()=>null))?.files?.[i]]){
+        if(await matches(file,asset,sha)&&current()){
+          review.replaceOriginal(i,new File([file],asset.name,{type:file.type}));
+          syncPhotos();await saveWork(true,true);return true;
+        }
+      }
+      if(!token||Date.now()>=expires||job.root!==root)return false;
+      for(let pass=0;pass<3&&current();pass++){
+        try{if(await repairPhoto(i,src,'drive'))return true}
+        catch(e){if(!e.message.includes('PCに取得を依頼')||pass===2)break;
+          await new Promise(resolve=>setTimeout(resolve,3000))}
+      }
+      const id=job.ids?.[4+i];
+      if(current()&&id&&token&&Date.now()<expires){
+        const f=await (await media(id,context('photo',job))).blob();
+        if(await matches(f,asset,sha)&&current())return Boolean(await repairPhoto(i,src,'file',f));
+      }
+      return false;
+    })().catch(()=>false);
+    attempts.set(key,work);work.finally(()=>{work.finished=Date.now()});return work
+  }
+  window.restoreLocalPhoto=autoRepair;
+  window.canRestoreBatch=i=>{
+    const job=jobs.find(j=>j.name===activeSource&&!j.discarded);
+    return !!job?.uploaded?.[job.assets[i]?.key];
+  };
+  window.restoreBatch=async files=>{
+    const source=activeSource,job=jobs.find(j=>j.name===source&&!j.discarded);
+    if(!job||blocked||clearing||restoring)throw Error('処理依頼の照合が必要です');
+    const pool=new Map(),changes=[],missing=[],refs=review.photoFiles();
+    for(const f of files){try{const key=await hex(await f.arrayBuffer());if(!pool.has(key))pool.set(key,f)}catch{}}
+    let matched=0;
+    for(const [i,old] of refs.entries()){
+      const asset=job.assets[i],sha=job.uploaded?.[asset?.key],candidate=pool.get(sha),src=review.snapshot().sources[i];
+      if(candidate)matched++;
+      if(await matches(old,asset,sha))continue;
+      if(!src||!await matches(candidate,asset,sha)||!await boundPhoto(i,src,source)){
+        missing.push(asset?.name||String(i+1));continue;
+      }
+      changes.push({i,src,file:new File([candidate],asset.name,{type:candidate.type})});
+    }
+    if(source!==activeSource||!sameOrder(refs,review.photoFiles())||clearing||blocked||restoring||
+      changes.some(x=>review.snapshot().sources[x.i]!==x.src))throw Error('作業内容が変わりました。もう一度選択してください。');
+    if(changes.length){
+      for(const x of changes){job.assets[x.i].file=x.file;review.replaceOriginal(x.i,x.file)}
+      syncPhotos();await saveWork(true,true);
+      await persist().catch(workError);
+      review.render();
+    }
+    return '一致 '+matched+'枚 ／ 復旧 '+changes.length+'枚 ／ 不足 '+missing.length+'枚 '+missing.join('、')
+  };
+
   function readInput(file) {
     if (!textContents.has(file)) {
       textContents.set(file, (async () => {
@@ -1461,6 +1596,8 @@
     showOutcome(job);
   }
   async function poll(followUp=false) {
+    if(restoring)return;
+    if(blocked||window.reviewSaving||el("editor").open||!el("photoPage").hidden)return;
     if(!workReady || !root || document.hidden || busy || clearing)return;
     if(!token || Date.now()>=expires){
       el('remotePC').textContent='Drive再接続待ち';
@@ -1711,6 +1848,9 @@
       textOrder=inputs.texts;inputType=inputs.type;confirmedPairs=inputs.pairs;
       combinedPending=Boolean(inputs.combinedPending);
       activeSource=workspace.source;
+      lastSafe=tally(workspace.review);
+      el('savedCount').textContent='保存照合済み '+lastSafe;
+      remembered=inputs.files;rememberedTexts=textOrder;metaKey=inputMeta();
       review.restore(workspace.review);
       review.loadPhotoFiles(inputs.files,true);
       const owner=jobs.find(job=>job.name===activeSource);
@@ -1756,22 +1896,11 @@
         notice.textContent='診断情報をPCへの受信待ちにしました。';
       }catch(error){notice.textContent=error.message;}
     };
-    window.docStudioRecoverOriginal=async(index,source)=>{
-      const bound=await boundPhoto(index,source);
-      if(!bound)return null;
-      const {saved,job}=bound;
-      const originals=saved.assets.map(asset=>asset.file);
-      const asset=saved.assets[index];
-      const expected=job?.uploaded?.[asset?.key];
-      if(!expected || !originals[index] || originals.some(file=>!(file instanceof Blob)||!file.size) ||
-         await hex(await originals[index].arrayBuffer())!==expected)return null;
-      return originals;
-    };
-    document.addEventListener('courtcut-work-changed',()=>saveWork().catch(workError));
+    document.addEventListener('courtcut-work-changed',()=>{if(!blocked)saveWork().catch(()=>{})});
     window.courtCutClearWork=clearWork;
     window.courtCutRetrySkipped=index=>run(()=>retrySkipped(index))();
     window.courtCutUseSkipRetry=index=>run(()=>useSkippedRetry(index),error=>alert(error.message))();
-    await saveWork(true);
+    if(!inputs&&saved)await saveWork(true);
     await queueReviewSnapshot().catch(error=>errorText(error,showDrive));
     const job = visibleJob();
     if(job && job.phase!=='uploading')await showPhotoProgress(job);
@@ -1798,7 +1927,7 @@
       await workWrites.catch(()=>{});
       const [pending,transfers,known,previous]=await Promise.all(['trainingPending','trainingTransfers','trainingKnown','discardedJobs'].map(read));
       const clean=window.DocStudioPhotoWork.discardEntries(pending||{},transfers||{},known||{},names);
-      const keys=new Set(['workspace','workspaceFiles','review:manual']);
+      const keys=new Set(['workspace','workspaceFiles','review:manual','preRecovery','recoveredPending']);
       for(const name of names)for(const prefix of ['result:','parts:','review:'])keys.add(prefix+name);
       const kept=jobs.filter(job=>!job.discarded);
       await writeMany([...Array.from(keys,key=>[key,undefined]),['jobs',kept],['lastReview',null],['currentRequest',null],
@@ -1812,5 +1941,142 @@
     finally{clearing=false;updateSendButton();}
   }
 
-  start().catch(errorText);
+  // Local recovery package. Never serialize job objects, tokens, original files or wire envelopes.
+  const copySafe=value=>JSON.parse(JSON.stringify(value,(k,v)=>{
+    if(/secret|token|password|credential|authorization|cookie|apiKey|__proto__|constructor|prototype/i.test(k)||v instanceof Blob)return;
+    return v;
+  }));
+  const digest=v=>hex(new TextEncoder().encode(JSON.stringify(v)));
+  const eq=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  const requireBackup=(ok,why)=>{if(!ok)throw Error(why)};
+  const digestKey='docstudio.local-backups.v1';
+  let lastExport='',backupBusy=false;
+  const info=s=>{for(const id of ['backupInfo','emergencyInfo'])el(id).textContent=s};
+  function registry(){try{return JSON.parse(localStorage.getItem(digestKey)||'[]')}catch{return []}}
+  async function identify(state,source,strict){
+    const files=review.photoFiles(),j=jobs.find(x=>x.name===source&&!x.discarded);
+    const rows=[];
+    for(let i=0;i<state.data.length;i++){
+      const f=files[i],asset=j?.assets?.[i],expected=j?.uploaded?.[asset?.key];
+      let hash=expected||null;
+      if(strict||!hash){
+        try{hash=await hex(await f.arrayBuffer())}
+        catch{if(strict)throw Error((i+1)+'枚目の原本を再選択してください')}
+        if(strict&&expected)requireBackup(hash===expected,'原本ハッシュが一致しません');
+      }
+      rows.push({number:i+1,name:asset?.name||f?.name,hash,source:state.sources[i]});
+    }
+    return rows
+  }
+  async function captureBackup(){
+    const state=copySafe(review.snapshot()),job=activeSource,at=new Date().toISOString();
+    requireBackup(workReady&&state.data.length&&!clearing&&!restoring,'復元中または作業データがありません');
+    const body={version:1,app:'DocStudio Review',job,at,state,photos:await identify(state,job,false),
+      ocr:null,pending:null,updates:copySafe(review.trainingReview())};
+    try{
+      const [result,pending,transfers]=await Promise.race([Promise.all([readResult(job),read('trainingPending'),read('trainingTransfers')]),new Promise((_,reject)=>setTimeout(reject,5000))]);
+      const raw=JSON.parse(result.raw).photos;
+      body.ocr=raw.map(x=>({number:x.photoNumber,rows:x.cases.map(c=>['C','D','E','F','G'].map(k=>c[k]??''))}));
+      const pendingRows=Object.values(pending||{}).concat(Object.values(transfers||{}).filter(t=>!t.savedAt).flatMap(t=>t.entries.map(e=>e[1])));
+      body.pending=[];
+      for(const r of pendingRows){
+        if(r.jobName!==job)continue;
+        const photo=raw.find(x=>x.trainingToken&&x.trainingToken===r.token);
+        if(!photo){body.pending=null;break}
+        const rec={photo:photo.photoNumber,item:copySafe(r.item)};
+        if(!body.pending.some(x=>eq(x,rec)))body.pending.push(rec);
+      }
+    }catch{}
+    requireBackup(job===activeSource,'依頼が変わったため再度保存してください');
+    const hash=await digest(body);
+    lastExport=hash;
+    try{localStorage.setItem(digestKey,JSON.stringify([...registry(),{hash,job}]))}catch{}
+    const blob=new Blob([JSON.stringify({body,hash})],{type:'application/json'});
+    const link=document.createElement('a');link.download='DocStudio-'+at.replace(/[:.]/g,'-')+'.json';
+    link.href=URL.createObjectURL(blob);link.click();setTimeout(()=>URL.revokeObjectURL(link.href),60000);
+    info('保存先で「このiPhone内」を選び、保存後にファイルを照合してください。PCの原本保管は未確認です。'+
+      (body.pending===null||!body.ocr?'保存庫の一部を読み出せず、画面の作業内容を優先しました。':''));
+  }
+  async function inspectPackage(file,apply){
+    requireBackup(file&&file.size<=64*1024*1024,'ファイルを確認してください');
+    const {body:b,hash}=JSON.parse(await file.text());
+    requireBackup(b?.version===1&&b.app==='DocStudio Review'&&await digest(b)===hash,'形式または内容が一致しません');
+    const known=registry(),entry=known.find(x=>x.hash===hash);
+    requireBackup(entry||hash===lastExport,'この端末で書き出した記録がありません。別ファイルとして保管してください');
+    const time=new Date().toLocaleString('ja-JP');
+    if(entry){entry.checked=time;try{localStorage.setItem(digestKey,JSON.stringify(known))}catch{}}
+    if(!apply)return info('保存ファイル照合済み '+time+' ／ '+tally(b.state));
+    requireBackup(window.reviewAvailable()&&!receiving&&!busy&&!window.reviewSaving&&!b.state.streamPending&&activeSource&&activeSource===b.job,'同じ依頼を開き、受信と保存の完了後に復元してください');
+    const prev=structuredClone(review.snapshot()),source=activeSource,next=b.state;
+    const currentFiles=review.photoFiles();
+    requireBackup(eq(prev.moved,next.moved)||!Object.keys(prev.moved).length,'以前の枠調整と競合しています');
+    requireBackup(eq(prev.arrival,next.arrival)&&eq(prev.pendingRemote,next.pendingRemote),'受信状態が異なります');
+    const same=()=>sameOrder(currentFiles,review.photoFiles())&&source===activeSource&&!clearing&&!blocked&&!receiving&&!busy&&!restoring&&eq(prev,review.snapshot());
+    requireBackup(!prev.streamPending&&eq(b.photos,await identify(prev,source,true))&&b.photos.every(x=>x.hash&&x.source)&&eq(prev.sources,next.sources),'写真順・原本・認識結果が一致しません');
+    let conflicts=0;
+    for(const [i,p] of prev.data.entries()){
+      const q=next.data[i];
+      requireBackup(p.cases.length===q.cases.length&&eq(p.selectedPanel,q.selectedPanel)&&eq(prev.crops[i],next.crops[i]),'帳票・行数・元座標が異なるため保留しました');
+      if((p.skippedAt||p.manualComplete)&&!eq(p,q))conflicts++;
+      for(const [k,c] of p.cases.entries()){
+        const n=q.cases[k];
+        requireBackup(!!c.addedManually===!!n.addedManually&&eq(c.reviewContext,n.reviewContext)&&(!c.addedManually||eq(c,n)),'手動行または事件の対応が不明です');
+        for(let j=0;j<5;j++){
+          const edited=c.status[j]||c.manualCrops?.[j]||c.reviewTimes?.[j]||c.originalChecks?.[j]!=null;
+          const oldText=b.ocr?.find(x=>x.number===i+1)?.rows[k]?.[j];
+          if(((edited||c.values[j]!==oldText)&&c.values[j]!==n.values[j])||
+            (edited&&(c.status[j]!==n.status[j]||!eq(c.manualCrops?.[j]??null,n.manualCrops?.[j]??null))))conflicts++;
+        }
+      }
+    }
+    requireBackup(!conflicts,'現在の編集と競合 '+conflicts+'件。上書きしていません。');
+    requireBackup(same(),'作業が変わりました。再照合してください');
+    if(!confirm('作成 '+b.at+'\n'+b.photos.length+'枚 ／ '+tally(prev)+' → '+tally(next)+'\n変更前を端末に保存し、確認内容を復元しますか？'))return;
+    await workWrites;
+    requireBackup(same(),'作業が変わりました');
+    await swapRecovery(prev,next,source,b.pending);
+  }
+  async function swapRecovery(prev,next,source,pending){
+    requireBackup(!activePoll&&!activeTraining&&!restoring&&!busy&&!receiving&&!clearing&&!blocked&&!window.reviewSaving&&source===activeSource&&eq(review.snapshot(),prev),'通信・保存が終わってからやり直してください');
+    restoring=true;el('settingsView').inert=true;
+    const copy={source,review:{...next,reviewing:false}};
+    let wrote=false;
+    try{
+      const archive=await read('recoveredPending')||[];
+      if(pending?.length)archive.push({source,pending});
+      await writeMany([['preRecovery',{source,review:prev,after:copy.review}],['recoveredPending',archive],['workspace',copy]]);
+      wrote=true;
+      requireBackup(eq(await read('workspace'),copy),'読み戻し失敗');
+      review.restore(copy.review);review.render();lastSafe=tally(copy.review);
+      el('savedCount').textContent='保存照合済み '+lastSafe;
+      info('復元済み '+lastSafe+'。改善データは退避し、自動送信していません。');
+      el('undoBackup').hidden=false;
+    }catch(e){
+      if(wrote){try{await write('workspace',{source,review:prev});review.restore(prev);review.render()}catch(error){failWork(error,'復元前に戻す')}}
+      throw e
+    }finally{restoring=false;if(!blocked)el('settingsView').inert=false}
+  }
+  async function backupTask(fn){
+    if(backupBusy)return;
+    backupBusy=true;info('照合中…');
+    try{await fn()}catch(e){info(e.name==='Error'?e.message:'処理を完了できません（'+e.name+'）')}finally{backupBusy=false}
+  }
+  for(const id of ['saveBackup','saveEmergency'])el(id).onclick=()=>backupTask(captureBackup);
+  for(const id of ['checkBackup','checkEmergency','importBackup'])el(id).onclick=()=>{
+    const input=el('backupFile');input.value='';input.onchange=()=>input.files[0]&&backupTask(()=>inspectPackage(input.files[0],id==='importBackup'));input.click()
+  };
+  el('undoBackup').onclick=()=>backupTask(async()=>{
+    await workWrites;
+    const old=await read('preRecovery'),now=structuredClone(review.snapshot());
+    requireBackup(old&&activeSource===old.source&&eq({...now,reviewing:false},{...old.after,reviewing:false}),'復元後に作業が変わったため上書きできません');
+    if(confirm('直前の復元を取り消しますか？'))await swapRecovery(now,old.review,activeSource,null)
+  });
+  el('openSettings').addEventListener('click',async()=>{
+    const checked=registry().filter(x=>x.job===activeSource&&x.checked).at(-1);
+    if(checked)info('保存ファイル照合済み '+checked.checked);
+    el('undoBackup').hidden=(await read('preRecovery').catch(()=>null))?.source!==activeSource
+  });
+
+
+  start().catch(e=>{if(!workReady){failWork(e,'端末データの復元');el('saveRetry').hidden=true;el('workSaveError').textContent='復元できません（'+e.name+'）。確認作業を停止しました。端末データは消去しないでください。'}else errorText(e)});
 })(window.courtCutReview);
