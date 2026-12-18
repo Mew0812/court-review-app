@@ -36,7 +36,7 @@
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
-  const writeMany = entries => new Promise((resolve, reject) => {
+  const writeMany = (entries,verifyWorkspace) => new Promise((resolve, reject) => {
     const transaction = db.transaction('state', 'readwrite');
     const state=transaction.objectStore('state');
     let failure;
@@ -45,7 +45,17 @@
     transaction.onabort=()=>reject(failure||transaction.error||new DOMException('中断','AbortError'));
     try{for(const [key,value] of entries){
       if(value===undefined)state.delete(key);else state.put(value,key)
-    }}catch(e){failure=e;try{transaction.abort()}catch{}reject(e)}
+    }
+    if(verifyWorkspace){
+      const check=state.get('workspace');
+      check.onsuccess=()=>{
+        try{
+          if(JSON.stringify(check.result)!==JSON.stringify(verifyWorkspace))
+            throw new DOMException('保存結果不一致','ReadbackError');
+        }catch(error){failure=error;transaction.abort()}
+      };
+    }
+    }catch(e){failure=e;try{transaction.abort()}catch{}reject(e)}
   });
   const write = (key,value) => writeMany([[key,value]]);
   const persist = () => write('jobs', jobs);
@@ -314,7 +324,7 @@
   }
   const tally=reviewState=>reviewState.data.reduce((sum,p)=>sum+(p.skippedAt?0:p.cases.reduce((n,c)=>n+c.status.filter((x,j)=>x>0&&!review.skipType(c,j)).length,0)),0)+'項目';
   const inputMeta=()=>JSON.stringify([inputType,confirmedPairs,combinedPending,textOrder.map(f=>[f.name,f.size,f.lastModified])]);
-  function saveWork(inputs=false,verify=false,retry=false){
+  function saveWork(inputs=false,verify=false,retry=false,change=null){
     if(inputs)needFiles=true;
     if(!workReady||restoring||clearing){
       if(verify)return Promise.reject(new DOMException('復元中','InvalidStateError'));
@@ -331,19 +341,25 @@
       if(source&&await discarded({name:source}))throw new DOMException('依頼切替','AbortError');
       if(source!==activeSource||clearing)throw new DOMException('対象変更','AbortError');
       const snapshot={source,review:structuredClone(review.snapshot())},entries=[['workspace',snapshot]];
+      change?.stage(snapshot.review);
       const files=review.photoFiles(),meta=inputMeta(),changed=needFiles&&(!sameOrder(files,remembered)||meta!==metaKey||!sameOrder(textOrder,rememberedTexts));
       if(changed){
         stage='原本と作業情報';
         entries.push(['workspaceFiles',{files,texts:textOrder.slice(),type:inputType,pairs:structuredClone(confirmedPairs),combinedPending}]);
       }
-      await writeMany(entries);
+      if(change)stage='再チェック解除の保存・照合';
+      await writeMany(entries,change?snapshot:null);
+      change?.commit(snapshot.review);
       if(changed){remembered=files;rememberedTexts=entries[1][1].texts;metaKey=meta}
       if(serial===revision)needFiles=false;
       if(verify||retry){
         stage='保存後の読み戻し';
-        const stored=await read('workspace');
-        if(JSON.stringify(stored)!==JSON.stringify(snapshot))throw new DOMException('保存結果不一致','ReadbackError');
-        lastSafe=tally(stored.review);
+        // Release changes were read back inside the transaction so a mismatch could abort it.
+        if(!change){
+          const stored=await read('workspace');
+          if(JSON.stringify(stored)!==JSON.stringify(snapshot))throw new DOMException('保存結果不一致','ReadbackError');
+        }
+        lastSafe=tally(snapshot.review);
         el('savedCount').textContent='保存照合済み '+lastSafe;
       }
     }).catch(e=>{if(!blocked||retry)failWork(e,stage);throw e});
@@ -352,9 +368,9 @@
     return pending;
   }
   let rememberedTexts=[];
-  window.flushReview=async()=>{
+  window.flushReview=async(change=null)=>{
     if(!workReady||restoring||clearing||blocked)return false;
-    try{await saveWork(false,true);return true}catch{return false}
+    try{await saveWork(false,true,false,change);return true}catch{return false}
   };
   window.reviewAvailable=()=>workReady&&!restoring&&!clearing&&!blocked;
   el('saveRetry').onclick=async()=>{
@@ -1534,7 +1550,7 @@
   }
   async function poll(followUp=false) {
     if(restoring)return;
-    if(blocked||window.reviewSaving||el("editor").open||!el("photoPage").hidden)return;
+    if(blocked||window.reviewSaving||el("recheckDialog").open||el("editor").open||!el("photoPage").hidden)return;
     if(!workReady || !root || document.hidden || busy || clearing)return;
     if(!token || Date.now()>=expires){
       el('remotePC').textContent='Drive再接続待ち';

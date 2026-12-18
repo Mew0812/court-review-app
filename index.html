@@ -2,7 +2,7 @@
 <!doctype html>
 <html lang="ja">
 <head>
-<meta name="docstudio-release" content="2026.12.18.3">
+<meta name="docstudio-release" content="2026.12.18.4">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DocStudio Review</title>
@@ -318,8 +318,8 @@ body.reviewMode #reviewTop{gap:6px;padding-inline:10px}
 body.reviewMode #reviewRemaining{font-size:13px;color:#006f68;letter-spacing:0}
 #reviewTop button{white-space:nowrap;font-size:14px;padding:7px 10px;min-height:44px}
 #reviewTop #skipCurrentPhoto{color:#81400a;background:#fff3e4}
-#skipDialog{border:0;border-radius:16px;width:min(92vw,360px);padding:20px;color:#18384d}
-#skipDialog::backdrop{background:#10243877}
+#recheckDialog h2{font-size:18px;margin:0}#recheckDialog p{font-size:15px;line-height:1.6}#recheckDialog button{padding-inline:4px;font-size:14px}#recheckDialog,#skipDialog{border:0;border-radius:16px;width:min(92vw,360px);padding:20px;color:#18384d}
+#recheckDialog::backdrop,#skipDialog::backdrop{background:#10243877}
 #skipDialog p{font-weight:700;margin:0 0 18px}
 #skipDialog button{white-space:nowrap}
 @media(max-width:355px){#reviewTop button{font-size:13px;padding-inline:7px}#reviewLocation{font-size:13px}}
@@ -511,6 +511,11 @@ body.reviewMode .reviewBottomActions button{width:100%!important;min-width:0!imp
 <input type="file" id="backupFile" hidden accept=".json,application/json"><div id="saveNotice" role="alert" hidden><strong>保存を確認できません</strong><p id="workSaveError"></p><p id="safeCount"></p><button id="saveRetry">保存を再試行</button><button id="saveEmergency" class="secondary">緊急退避</button><button class="secondary" id="checkEmergency">ファイルを照合</button><p id="emergencyInfo"></p></div>
 <input hidden multiple type="file" accept="image/*" id="batchInput"><div hidden id="recoverySummary" role="status" onclick="this.hidden=true"></div>
 <div id="toast" role="status"></div>
+<dialog id="recheckDialog" aria-labelledby="recheckTitle" aria-describedby="recheckMessage">
+  <h2 id="recheckTitle">再チェックを解除しますか？</h2>
+  <p id="recheckMessage">この項目は再チェックに設定されています。確認済みに変更してもよろしいですか？</p>
+  <form method="dialog" class="pair"><button class="secondary" value="cancel" autofocus>キャンセル</button><button value="approve">確認済みにする</button></form>
+</dialog>
 <dialog id="skipDialog" aria-labelledby="skipQuestion"><p id="skipQuestion">この写真をスキップしますか？</p><form method="dialog" class="pair"><button class="secondary" value="cancel" autofocus>キャンセル</button><button value="skip">スキップする</button></form></dialog>
 <div id="reviewTop" aria-live="polite"><span id="reviewLocation"><span id="reviewPhoto"></span><span id="reviewRemaining"></span></span><button id="skipCurrentPhoto" hidden>写真をスキップ</button><button id="exitReview">終了</button></div>
 
@@ -545,26 +550,7 @@ let moved={};
 let sources={};
 let page=0;
 let cursor=0;
-let resumePoint=null;
-function rememberProgress(){
-  if(resumePoint||onlyRecheck)return;
-  const item=allItems()[cursor];
-  if(!item)return;
-  const {pi,ci,j}=item;
-  resumePoint={pi,ci,j,source:sources[pi]??null};
-}
-function resumeIndex(items){
-  const p=resumePoint;
-  if(!p||(sources[p.pi]??null)!==p.source)return -1;
-  return items.findIndex(x=>x.pi===p.pi&&x.ci===p.ci&&x.j===p.j);
-}
-function returnToProgress(){
-  if(!resumePoint)return;
-  onlyRecheck=false;
-  const items=allItems(),n=resumeIndex(items);
-  cursor=n<0?firstUnreviewedIndex():n;
-  resumePoint=null;
-}
+
 let onlyRecheck=false;
 let sending=false;
 
@@ -708,7 +694,11 @@ function allItems(){
 /* 新しく照合を始める場合に最初の未確認項目を探す。 */
 function firstUnreviewedIndex(){
   const items=allItems();
-  const index=items.findIndex(item=>item.c.status[item.j]===0);
+  // arrival determines the display indices, not the order in which review resumes.
+  let index=-1;
+  items.forEach(({pi,c,j},i)=>{
+    if(c.status[j]===0&&(index<0||pi<items[index].pi))index=i;
+  });
   return index<0?items.length:index;
 }
 function resumeFromSaved(){
@@ -826,7 +816,7 @@ function leaveForCheck(){
   $('photoPage').hidden=true;$('mainView').hidden=false;backTo=null;
 }
 function pendingPhotos(){
-  $('startReview').textContent=resumePoint||cursor>0?'確認を続ける':'確認開始';
+  $('startReview').textContent=cursor>0||data.some(p=>p.cases.some(c=>c.status.some(Boolean)))?'確認を続ける':'確認開始';
   const rows=data.flatMap((p,i)=>{
     if(!p.manualReview||p.skippedAt||fieldOnly(p)||(p.manualComplete&&!manualBlock(i)))return [];
     const b=document.createElement('button');b.className='rowLink';
@@ -1448,17 +1438,19 @@ function render(){
     cropImageCache?.release();
     cropImageCache=cropViewport=previewOriginal=previewJPEG=null;
     const summary=stats();
-    const fullyReviewed=!streamPending&&summary.total>0&&summary.done===summary.total&&
-      !data.some(photo=>!photo.skippedAt&&photo.manualReview&&!photo.manualComplete);
+    const fieldsDone=summary.total>0&&summary.done===summary.total;
+    const photoPending=data.some((p,i)=>!p.skippedAt&&p.manualReview&&(!p.manualComplete||manualBlock(i)));
+    const cropPending=data.some((p,i)=>!p.skippedAt&&p.cases.some((c,k)=>
+      cols.some((_,j)=>!skipType(c,j)&&needsWork(i,k,j))));
+    const fullyReviewed=!streamPending&&fieldsDone&&!photoPending&&!cropPending;
+    const remainingIssues=[photoPending?'写真全体の確認':'',cropPending?'切り抜き・事件番号の確認':''].filter(Boolean);
     $('workspace').innerHTML=`
       <section class="card singleCard doneMessage">
-        <h2>${streamPending?'次の写真を処理中':fullyReviewed
-          ?(pendingRemote.length
-            ?`受信済みの項目をすべて確認しました。未処理の写真が${pendingRemote.length}枚あります。`
-            :data.some(p=>p.skippedAt)?'スキップした写真を除く確認が終了しました':'すべての項目を確認しました')
-          :data.some(photo=>!photo.skippedAt&&photo.manualReview&&!photo.manualComplete)?'手動確認が必要な写真があります'
-          :onlyRecheck?'再チェック対象の確認が終了しました'
-          :data.some(p=>p.skippedAt)?'表示できる写真の確認が終了しました':'すべての項目を表示しました'}</h2>
+        <h2>${streamPending?'次の写真を処理中':fieldsDone
+          ?'通常の項目確認が完了しました'+(remainingIssues.length?'。'+remainingIssues.join('と')+'が必要です':'')
+          :photoPending?'写真全体の確認が必要です':onlyRecheck?'再チェック対象の確認が終了しました':'表示できる項目がありません'}</h2>
+        ${pendingRemote.length?`<p>未処理の写真が${pendingRemote.length}枚あります。</p>`:''}
+        ${data.some(p=>p.skippedAt)?'<p>スキップした写真は含まれません。</p>':''}
         <p>確認状態は設定で確認できます。</p>
         <div class="toolbar" style="justify-content:center">
           ${streamPending?'':fullyReviewed
@@ -1477,7 +1469,6 @@ function render(){
     return;
   }
 
-  if(resumePoint&&!onlyRecheck&&resumeIndex(items)===cursor)resumePoint=null;
   const item=items[cursor];
   const {pi,ci,j,c,col}=item;
   if(oldView?.caseData!==c || oldView?.field!==j)cropViewport=null;
@@ -1556,7 +1547,6 @@ function render(){
   $('selectCropOriginal').onclick=()=>$('batchInput').click();
   $('reviewBack').disabled=cursor<=0;
   $('reviewBack').onclick=()=>{
-    rememberProgress();
     cursor=Math.max(0,cursor-1);
     render();
   };
@@ -1631,16 +1621,28 @@ function render(){
   });
 
   async function mark(s){
+    const releasing=s===1&&c.status[j]===2;
+    if(releasing){
+      const dlg=$('recheckDialog'),button=$('markOk');
+      if(dlg.open||window.reviewSaving||!window.reviewAvailable?.())return;
+      dlg.returnValue='cancel';
+      const response=new Promise(resolve=>dlg.addEventListener('close',()=>resolve(dlg.returnValue),{once:true}));
+      dlg.showModal();
+      if(await response!=='approve'||button!==$('markOk')||data[pi]?.cases[ci]!==c||c.status[j]!==2)return;
+    }
     if(window.reviewSaving||!window.reviewAvailable?.())return toast('保存先を確認中です');
     if(!$('singleCrop')?.dataset.imageSize || $('singleCrop').classList.contains('hidden'))return toast('原本の表示を確認してください');
     if(s===1 && j===2 && !completeNumber(c.values[j]))return alert('元号・年・事件記号・第・番号・号を原本で確認してください。');
+    let checkedOriginal=false;
     if(s===1 && problem(pi,ci,j) && !validManual(c.manualCrops?.[j])){
       if(!$('singleCrop')?.dataset.imageSize || $('singleCrop').classList.contains('hidden'))return alert('原本の表示後に確認してください。');
       if(!confirm('原本で対象事件・項目と文字列（空欄を含む）を確認しましたか？ 切り抜きを保存する場合はキャンセルし「切り抜き範囲を修正」を使用してください。'))return;
-      (c.originalChecks??={})[j]=c.values[j];
+      checkedOriginal=true;
     }
+    const candidate=releasing?structuredClone(c):c;
+    if(checkedOriginal)(candidate.originalChecks??={})[j]=candidate.values[j];
     if(data[pi].manualReview && s===2)data[pi].manualComplete=false;
-    c.contextReview ??= [];
+    candidate.contextReview ??= [];
     const current=cropViewport?.caseData===c && cropViewport?.field===j && cropViewport.view;
     const canvas=$('singleCrop');
     const [rawW,rawH]=(canvas?.dataset.imageSize || '').split(',').map(Number);
@@ -1648,17 +1650,32 @@ function render(){
     const offField=Boolean(current && reference && rawW && rawH &&
       (current.scale<.80 || Math.abs(current.x)>.35*reference[2]*rawW ||
        Math.abs(current.y)>.35*reference[3]*rawH));
-    c.contextReview[j]=context||offField;
-    c.status[j]=s;
-    c.reviewTimes ??= [];
-    c.reviewTimes[j]=Date.now();
-    if(fieldOnly(data[pi]))data[pi].manualComplete=!manualBlock(pi);
+    candidate.contextReview[j]=context||offField;
+    candidate.status[j]=s;
+    candidate.reviewTimes ??= [];
+    candidate.reviewTimes[j]=Date.now();
+    if(!releasing&&fieldOnly(data[pi]))data[pi].manualComplete=!manualBlock(pi);
     window.reviewSaving=true;
     $('mainView').inert=$('reviewTop').inert=true;
     const before=cursor;
-    const verified=await window.flushReview();
+    const verified=await window.flushReview(releasing?{
+      stage(state){
+        if(data[pi]?.cases[ci]!==c||c.status[j]!==2||cursor!==before)throw new DOMException('項目が変わりました','AbortError');
+        state.data[pi].cases[ci]=candidate;
+        if(fieldOnly(data[pi])){
+          data[pi].cases[ci]=candidate;
+          try{state.data[pi].manualComplete=!manualBlock(pi)}finally{data[pi].cases[ci]=c}
+        }
+      },
+      commit(state){
+        Object.assign(c,candidate);
+        if(fieldOnly(data[pi]))data[pi].manualComplete=state.data[pi].manualComplete;
+      }
+    }:null);
     window.reviewSaving=false;
-    if(!verified){if(window.reviewAvailable())$('mainView').inert=$('reviewTop').inert=false;return}
+    if(!verified){
+      if(releasing&&!$('saveNotice').hidden)$('workSaveError').textContent+=' 再チェックは維持されています。保存を再試行してから、もう一度「確認済み」を押してください。';
+      if(window.reviewAvailable())$('mainView').inert=$('reviewTop').inert=false;return}
     $('mainView').inert=$('reviewTop').inert=false;
     reportConfirmation(s);save();stats();
     if(cursor!==before||data[pi]?.cases[ci]!==c)return;
@@ -1868,7 +1885,6 @@ $('rechecks').onclick=()=>{
   render();
 };
 function resetInputs(){
-  resumePoint=null;
   data=[]; crops=[]; moved={}; sources={}; arrival=[]; streamPending=false;
   photos.forEach(photo=>{if(photo.url)URL.revokeObjectURL(photo.url);});
   photos=[];
@@ -1917,7 +1933,6 @@ function skipSnapshot(pi){
 function skipCurrentPhoto(pi){
   if(sending||window.reviewSaving||data[pi]?.skippedAt)return;
   const next=allItems().slice(cursor+1).find(item=>item.pi!==pi);
-  if(resumePoint?.pi===pi)resumePoint=null;
   data[pi].skippedAt=Date.now();
   cursor=next ? allItems().findIndex(item=>item.pi===next.pi&&item.ci===next.ci&&item.j===next.j) : allItems().length;
   save();
@@ -1927,7 +1942,6 @@ function skipCurrentPhoto(pi){
 
 function resumeSkipped(pi){
   if(sending||!data[pi]?.skippedAt)return;
-  resumePoint=null;
   delete data[pi].skippedAt;
   onlyRecheck=false;
   const items=allItems();
@@ -2055,7 +2069,7 @@ $('download').onclick=()=>{
 /* 確認モード */
 $('openSettings').addEventListener('click',()=>{$('restoreAll').hidden=!photos.some((_,i)=>window.canRestoreBatch?.(i))});
 $('restoreAll').onclick=()=>$('batchInput').click();
-$('startReview').onclick=()=>{
+$('startReview').onclick=async()=>{
   if(!window.reviewAvailable?.())return toast('作業データの復元中です');
   if(!photos.length){alert('先に原本写真を追加してください');return;}
   const item=document.querySelector(
@@ -2067,7 +2081,15 @@ $('startReview').onclick=()=>{
     return;
   }
 
-  returnToProgress();
+  if(window.reviewSaving)return;
+  window.reviewSaving=true;
+  $('mainView').inert=true;
+  const saved=await window.flushReview();
+  window.reviewSaving=false;
+  if(window.reviewAvailable())$('mainView').inert=false;
+  if(!saved)return;
+  onlyRecheck=false;
+  cursor=firstUnreviewedIndex();
   document.body.classList.add('reviewMode');
   render();
   window.scrollTo(0,0);
@@ -2317,13 +2339,12 @@ window.courtCutReview = Object.freeze({
     if(cursor>=allItems().length)render();
     else workChanged();
   },
-  snapshot: () => ({...(resumePoint?{resumePoint}:{}),data, crops, sources, moved, pendingRemote,arrival,cursor,onlyRecheck,streamPending,
+  snapshot: () => ({data, crops, sources, moved, pendingRemote,arrival,cursor,onlyRecheck,streamPending,
     reviewing:document.body.classList.contains('reviewMode')}),
   restore(snapshot = {data:[], crops:[], sources:{}, moved:{}}) {
     ({data, crops, sources, moved} = snapshot);
     arrival=snapshot.arrival || [];
     cursor=snapshot.cursor || 0;
-    resumePoint=snapshot.resumePoint||null;
     onlyRecheck=Boolean(snapshot.onlyRecheck);
     streamPending=Boolean(snapshot.streamPending);
     document.body.classList.toggle('reviewMode',Boolean(snapshot.reviewing));
@@ -2336,6 +2357,6 @@ render();
 })();
 </script>
 <script src="photo-work.js?v=1"></script>
-<script src="remote.js?v=33"></script>
+<script src="remote.js?v=34"></script>
 </body>
 </html>
