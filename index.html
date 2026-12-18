@@ -2,7 +2,7 @@
 <!doctype html>
 <html lang="ja">
 <head>
-<meta name="docstudio-release" content="2026.12.18.5">
+<meta name="docstudio-release" content="2026.12.18.6">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DocStudio Review</title>
@@ -406,7 +406,7 @@ body.reviewMode .reviewBottomActions button{width:100%!important;min-width:0!imp
   <div class="progress"><div id="progress"></div></div>
   <button class="secondary" id="startReview" type="button">文字起こしチェック</button>
   <button class="task secondary" id="cropBatch" disabled>切り抜き範囲の修正</button>
-  <button class="task secondary" id="rowBatch" disabled>事件数・事件行の確認</button><div class="toolbar mainFooter">
+  <button class="task secondary" id="rowBatch" disabled>事件数・事件行の確認</button><button class="task secondary" id="remainingTasks" hidden>残りの項目を確認</button><div class="toolbar mainFooter">
 
     <details id="skippedPhotos" hidden><summary id="skippedCount">スキップした写真</summary><div id="skippedList"></div></details>
     <dialog id="discardDialog" aria-labelledby="discardQuestion">
@@ -664,29 +664,51 @@ function skipType(c,j){
     /\((?:わ|お|う)\)/u.test(normalizeSkip(c.values[2])))return 'criminal';
   return null;
 }
-function stats(){
-  let total=0,done=0,ok=0,again=0;
-  data.forEach(p=>{
+function fieldDecision(pi,ci,j){
+  const c=data[pi].cases[ci],status=c.status[j];
+  if(skipType(c,j))return null;
+  const incomplete=j===2&&!completeNumber(c.values[j]);
+  const text=incomplete||![1,2].includes(status);
+  const crop=problem(pi,ci,j)&&!validManual(c.manualCrops?.[j])&&c.originalChecks?.[j]!==c.values[j];
+  return {pi,ci,j,c,col:cols[j],status,text,crop,incomplete};
+}
+// Count one field once, even if it needs both text and crop work.
+function reviewPlan(){
+  const rows=[],texts=[],frames=[],issues=[],active=[];
+  let total=0,ok=0,again=0,empty=0,normalAgain=0;
+  data.forEach((p,pi)=>{
     if(p.skippedAt)return;
-    p.cases.forEach(c=>{
-      c.status.forEach((s,j)=>{
-        if(skipType(c,j))return;
+    if(rowPending(p))rows.push(pi);
+    const cases=[];
+    p.cases.forEach((c,ci)=>{
+      const blank=c.values.every(x=>!x.trim());
+      if(blank)empty++;else cases.push(c);
+      cols.forEach((_,j)=>{
+        const f=fieldDecision(pi,ci,j);
+        if(!f)return;
         total++;
-        if(s===1||s===2){
-          done++;
-          if(s===1)ok++;
-          else again++;
-        }
+        if(f.status===1)ok++;
+        if(f.status===2)again++;
+        if(f.text)texts.push(f);
+        if(f.crop)frames.push(f);
+        if(f.text||f.crop)issues.push(f);
+        else if(f.status===2)normalAgain++;
       });
     });
+    if(cases.length)active.push({p:{...p,cases},i:pi});
   });
+  return {rows,texts,frames,issues,active,empty,normalAgain,left:issues.length+rows.length,
+    progress:{total,ok,again,done:ok+again}};
+}
+function stats(plan=reviewPlan()){
+  const {total,done,ok,again}=plan.progress;
   $('count').textContent=
     `確認進捗　${done} / ${total}項目`;
   $('breakdown').textContent=
-    `確認済み ${ok}・再チェック ${again}`;
+    `確認済み ${ok}・再チェック ${again} ／ 未解決 ${plan.left}件`;
   $('progress').style.width=
     (total?done/total*100:0)+'%';
-  $('reviewRemaining').textContent=`残り${total-done}件`;
+  $('reviewRemaining').textContent=`残り${resolving?plan.left:plan.texts.length}件`;
   return {total,done,ok,again};
 }
 function allItems(){
@@ -757,22 +779,20 @@ function problem(pi,ci,j){
     (String(c.values[j]).trim()&&!validManual(crops[pi]?.cases?.[ci]?.[j])));
 }
 function needsWork(pi,ci,j){
-  const c=data[pi].cases[ci];
-  return (j===2&&!completeNumber(c.values[j]))||
-    (problem(pi,ci,j)&&(c.status[j]!==1||(!validManual(c.manualCrops?.[j])&&c.originalChecks?.[j]!==c.values[j])));
+  const f=fieldDecision(pi,ci,j);
+  return !!(f&&(f.crop||f.incomplete));
 }
 function manualBlock(pi){
   const p=data[pi];
-  if(p.layoutCandidates?.length&&!p.selectedPanel)return '原本で帳票候補を確認し、該当する候補を選択してください。';
-  for(const [ci,c] of p.cases.entries()){
-    if(!completeNumber(c.values[2]))return (ci+1)+'行目の事件番号が不完全です。';
-    for(const [j,col] of cols.entries()){
-      if(skipType(c,j))continue;
-      if(needsWork(pi,ci,j))return (ci+1)+'行目 '+col+'列の原本または修正範囲を確認してください。';
-      if(c.status[j]!==1)return (ci+1)+'行目 '+col+'列を確認済みにしてください。';
-    }
+  if(p.layoutCandidates?.length&&!p.selectedPanel)return '帳票を選択してください。';
+  for(const [ci,c] of p.cases.entries())for(const [j,col] of cols.entries()){
+    const f=fieldDecision(pi,ci,j);
+    if(f&&(f.text||f.crop))return (ci+1)+'行目 '+col+'列 '+reasonFor(f);
   }
   return '';
+}
+function reasonFor(f){
+  return [f.incomplete?'事件番号が不完全':f.text?'文字が未確認':'',f.crop?'切り抜き未解決':''].filter(Boolean).join('・');
 }
 function manualReason(pi){
   const p=data[pi];if(!p?.manualReview)return '確認データの読み込み待ち';
@@ -798,7 +818,7 @@ function closePhoto(){
     backTo=null;render();window.scrollTo(0,scroll)
   }
 }
-$('leavePhoto').onclick=closePhoto;
+$('leavePhoto').onclick=()=>{resolving=false;closePhoto()};
 function navigateField(pi){
   onlyRecheck=false;
   const target=allItems().findIndex(x=>x.pi===pi);
@@ -847,47 +867,53 @@ function leaveForCheck(){
 function rowPending(p){
   return !p.skippedAt&&p.manualReview&&!fieldOnly(p)&&(!p.manualComplete||(p.layoutCandidates?.length&&!p.selectedPanel));
 }
-function rowQueue(){return data.flatMap((p,i)=>rowPending(p)?[i]:[])}
-function cropQueue(){
-  const out=[];
-  data.forEach((p,pi)=>{
-    if(p.skippedAt)return;
-    p.cases.forEach((c,ci)=>cols.forEach((col,j)=>{
-      if(problem(pi,ci,j)&&!validManual(c.manualCrops?.[j])&&c.originalChecks?.[j]!==c.values[j])
-        out.push({pi,ci,c,col,j});
-    }));
-  });
-  return out;
-}
-// 再チェックは進捗を維持し、従来から送信不可の欄だけ別に案内する。
-function textIssues(){
-  const out=[];
-  data.forEach((p,pi)=>{
-    if(!p.skippedAt)p.cases.forEach((c,ci)=>cols.forEach((_,j)=>{
-      if(skipType(c,j)||!c.status[j])return;
-      if((j===2&&!completeNumber(c.values[j]))||
-        (c.status[j]===2&&(p.manualReview||problem(pi,ci,j))))out.push({pi,ci,j});
-    }));
-  });
-  return out;
-}
+function rowQueue(){return reviewPlan().rows}
+function cropQueue(){return reviewPlan().frames}
 function pendingPhotos(){
-  const s=stats(),count=cropQueue().length,n=rowQueue().length;
-  const blockedText=textIssues();
+  const plan=reviewPlan(),s=stats(plan),count=plan.frames.length,n=plan.rows.length;
   function label(name,left,unit){
     if(left)return name+'　残り'+left+unit;
     if(streamPending)return name+'　待機中';
     return name+(s.total||data.some(p=>!p.skippedAt&&p.manualComplete)?'　完了':'　対象なし');
   }
-  $('startReview').textContent=s.total===s.done&&blockedText.length
-    ?'文字起こしチェック　要照合'+blockedText.length+'件'
-    :label('文字起こしチェック',s.total-s.done,'件');
+  $('startReview').textContent=label('文字起こしチェック',plan.texts.length,'件');
   $('cropBatch').textContent=label('切り抜き範囲の修正',count,'欄');
   $('rowBatch').textContent=label('事件数・事件行の確認',n,'枚');
   $('cropBatch').disabled=!count;
   $('rowBatch').disabled=!n;
+  $('remainingTasks').hidden=!plan.left||streamPending;
+  $('remainingTasks').textContent='残りの項目を確認（'+plan.left+'件）';
+  if(!plan.left&&plan.active.length&&!streamPending)$('startReview').textContent='確認完了・送信へ';
 }
-let rowHistory=[],cropHistory=[];
+let rowHistory=[],cropHistory=[],resolving=false;
+function finishView(){
+  resolving=false;
+  if(!$('settingsView').hidden)$('leaveSettings').click();
+  onlyRecheck=false;
+  cursor=allItems().length;
+  document.body.classList.add('reviewMode');render();window.scrollTo(0,0);
+}
+function resolveNext(){
+  if(!window.reviewAvailable()||sending)return;
+  const plan=reviewPlan();
+  if(!plan.left||streamPending)return finishView();
+  resolving=true;
+  onlyRecheck=false;
+  const f=plan.texts[0];
+  if(f){
+    cursor=allItems().findIndex(x=>x.c===f.c&&x.j===f.j);
+    document.body.classList.add('reviewMode');render();window.scrollTo(0,0);
+    return;
+  }
+  if(plan.frames.length)return openCropBatch(plan.frames[0]);
+  openManual(plan.rows[0]);
+}
+function startRemaining(){
+  cropHistory=[];rowHistory=[];
+  return beginBatch(resolveNext);
+}
+$('remainingTasks').onclick=startRemaining;
+
 async function beginBatch(run){
   if(window.reviewSaving||sending||$('startReview').disabled||!window.reviewAvailable())return;
   window.reviewSaving=true;
@@ -941,6 +967,7 @@ async function commitCrop(item,rect,original,batch,report){
   save();report(c.status[j]);render();
   if(batch){
     cropHistory.push(item);
+    if(resolving)return resolveNext();
     const first=cropQueue()[0];
     if(first)openCropBatch(first);else toast('切り抜き範囲の確認が完了しました');
   }
@@ -1101,8 +1128,8 @@ function attachEditor(item,report,batch=false){
       if(e.type!=='pointerup'){rect=gesture.rect;reset=gesture.reset;paint()}
       start()
     };
-    dlg.oncancel=e=>{if(window.reviewSaving)e.preventDefault()};
-    $('cancelEdit').onclick=()=>dlg.close();
+    dlg.oncancel=e=>{if(window.reviewSaving)e.preventDefault();else if(batch)resolving=false};
+    $('cancelEdit').onclick=()=>{if(batch)resolving=false;dlg.close()};
     const submit=async original=>{
       if(pts.size){pts.clear();gesture=null;paint();$('editor').querySelector('p').textContent='枠を確認し、もう一度保存してください。';return}
       if(!validManual(rect)||data[pi]?.cases[ci]!==c||file!==photos[pi]?.file)return;
@@ -1258,7 +1285,7 @@ $('manualComplete').onclick=async()=>{
   const panel=panelReview(pi,photo);
   if(panel)document.dispatchEvent(new CustomEvent('courtcut-review-field',{detail:panel}));
   const next=rowQueue()[0];
-  if(next===undefined){closePhoto();toast('事件数・事件行の確認が完了しました')}
+  if(next===undefined){closePhoto();if(resolving)return resolveNext();toast('事件数・事件行の確認が完了しました')}
   else{rowHistory.push(pi);openManual(next)}
 };
 
@@ -1656,42 +1683,26 @@ function render(){
   if(cursor===items.length||!items.length){
     cropImageCache?.release();
     cropImageCache=cropViewport=previewOriginal=previewJPEG=null;
-    const summary=stats();
-    const fieldsDone=summary.total>0&&summary.done===summary.total;
-    const photoPending=rowQueue().length>0;
-    const cropPending=data.some((p,i)=>!p.skippedAt&&p.cases.some((c,k)=>
-      cols.some((_,j)=>!skipType(c,j)&&needsWork(i,k,j))));
-    const textPending=textIssues().length>0;
-    const fullyReviewed=!streamPending&&fieldsDone&&!photoPending&&!cropPending&&!textPending;
-    const remainingIssues=[textPending?'文字・再チェックの照合':'',photoPending?'写真全体の確認':'',cropPending?'切り抜き・事件番号の確認':''].filter(Boolean);
-    $('workspace').innerHTML=`
-      <section class="card singleCard doneMessage">
-        <h2>${streamPending?'次の写真を処理中':fieldsDone
-          ?'通常の項目確認が完了しました'+(remainingIssues.length?'。'+remainingIssues.join('と')+'が必要です':'')
-          :photoPending?'写真全体の確認が必要です':onlyRecheck?'再チェック対象の確認が終了しました':'表示できる項目がありません'}</h2>
-        ${pendingRemote.length?`<p>未処理の写真が${pendingRemote.length}枚あります。</p>`:''}
-        ${data.some(p=>p.skippedAt)?'<p>スキップした写真は含まれません。</p>':''}
-        <p>確認状態は設定で確認できます。</p>
-        <div class="toolbar" style="justify-content:center">
-          ${streamPending?'':fullyReviewed
-            ?'<button id="sendSheetHere">スプレッドシートに書き込み</button>'
-            :'<button id="restart">最初から確認</button><button class="secondary" id="exportHere">結果をCSV保存</button>'}
-        </div>
-      </section>`;
-
-    if(streamPending)return;
-    if(fullyReviewed){
-      $('sendSheetHere').onclick=()=>$('sendSheet').click();
-    }else{
-      const issue=fieldsDone&&textIssues()[0];
-      if(issue)$('restart').textContent='要照合の文字を確認';
-      $('restart').onclick=()=>{
-        onlyRecheck=false;
-        cursor=issue?allItems().findIndex(x=>x.pi===issue.pi&&x.ci===issue.ci&&x.j===issue.j):0;
-        render();
-      };
-      $('exportHere').onclick=()=>$('download').click();
-    }
+    const plan=reviewPlan();
+    const ready=!streamPending&&!plan.left&&plan.active.length>0;
+    const first=plan.texts[0]||plan.frames[0];
+    const why=first?(first.pi+1)+'枚目 '+(first.ci+1)+'行目 '+first.col+'列　'+reasonFor(first)
+      :plan.rows.length?(plan.rows[0]+1)+'枚目　事件数・事件行の確認':'';
+    const title=streamPending?'次の写真を処理中':plan.left?'未解決 '+plan.left+'件':
+      ready?'すべての確認が完了しました':'送信対象の事件がありません';
+    $('workspace').innerHTML=`<section class="card singleCard doneMessage">
+      <h2>${title}</h2>
+      ${ready?`<p>${plan.active.length}枚 ／ ${plan.progress.total}項目</p>`:why?`<p>${why}</p>`:''}
+      ${pendingRemote.length?'<p>未処理の写真 '+pendingRemote.length+'枚は対象外です。</p>':''}
+      ${data.some(p=>p.skippedAt)?'<p>スキップした写真は対象外です。</p>':''}
+      ${ready?'<button id="sendSheetHere" class="ok">スプレッドシートに送信</button>':
+        plan.left&&!streamPending?'<button id="resolveHere">残りの項目を確認</button>':''}
+      <button class="secondary" id="returnHome">メイン画面に戻る</button>
+    </section>`;
+    $('returnHome').onclick=()=>$('exitReview').click();
+    $('reviewRemaining').textContent='';
+    if(ready)$('sendSheetHere').onclick=()=>$('sendSheet').click();
+    if($('resolveHere'))$('resolveHere').onclick=startRemaining;
     return;
   }
 
@@ -1758,7 +1769,8 @@ function render(){
     </section>`;
 
   $('reviewPhoto').textContent=(pi+1)+' / '+photos.length+'枚';
-  $('cropLabel').textContent=col+'列 ／ '+names[j]+(needsWork(pi,ci,j)?'　要確認':'');
+  const decision=fieldDecision(pi,ci,j);
+  $('cropLabel').textContent=col+'列 ／ '+names[j]+(resolving&&decision?'　'+reasonFor(decision):needsWork(pi,ci,j)?'　要確認':'');
   showCrop(item,false,context);
   attachEditor(item,reportConfirmation);
   const toggle=$('toggleReviewContext');
@@ -1854,13 +1866,14 @@ function render(){
     }
     if(window.reviewSaving||!window.reviewAvailable?.())return toast('保存先を確認中です');
     if(!$('singleCrop')?.dataset.imageSize || $('singleCrop').classList.contains('hidden'))return toast('原本の表示を確認してください');
-    if(s===1 && j===2 && !completeNumber(c.values[j]))return alert('元号・年・事件記号・第・番号・号を原本で確認してください。');
+    if((s===1||resolving) && j===2 && !completeNumber(c.values[j]))return alert('元号・年・事件記号・第・番号・号を原本で確認してください。');
     let checkedOriginal=false;
     if(s===1 && problem(pi,ci,j) && !validManual(c.manualCrops?.[j])){
       if(!$('singleCrop')?.dataset.imageSize || $('singleCrop').classList.contains('hidden'))return alert('原本の表示後に確認してください。');
       checkedOriginal=c.originalChecks?.[j]===c.values[j]||Boolean($('checkedSource')?.checked);
     }
-    const candidate=releasing?structuredClone(c):c;
+    const staged=releasing||resolving;
+    const candidate=staged?structuredClone(c):c;
     if(checkedOriginal)(candidate.originalChecks??={})[j]=candidate.values[j];
 
     candidate.contextReview ??= [];
@@ -1875,13 +1888,13 @@ function render(){
     candidate.status[j]=s;
     candidate.reviewTimes ??= [];
     candidate.reviewTimes[j]=Date.now();
-    if(!releasing&&fieldOnly(data[pi]))data[pi].manualComplete=!manualBlock(pi);
+    if(!staged&&fieldOnly(data[pi]))data[pi].manualComplete=!manualBlock(pi);
     window.reviewSaving=true;
     $('mainView').inert=$('reviewTop').inert=true;
     const before=cursor;
-    const verified=await window.flushReview(releasing?{
+    const verified=await window.flushReview(staged?{
       stage(state){
-        if(data[pi]?.cases[ci]!==c||c.status[j]!==2||cursor!==before)throw new DOMException('項目が変わりました','AbortError');
+        if(data[pi]?.cases[ci]!==c||(releasing&&c.status[j]!==2)||cursor!==before)throw new DOMException('項目が変わりました','AbortError');
         state.data[pi].cases[ci]=candidate;
         if(fieldOnly(data[pi])){
           data[pi].cases[ci]=candidate;
@@ -1901,6 +1914,7 @@ function render(){
     reportConfirmation(s);save();stats();
     if(cursor!==before||data[pi]?.cases[ci]!==c)return;
 
+    if(resolving)return resolveNext();
     const nextItems=allItems();
 
     {
@@ -2316,6 +2330,7 @@ $('startReview').onclick=async()=>{
   window.scrollTo(0,0);
 };
 $('exitReview').onclick=()=>{
+  resolving=false;
   document.body.classList.remove('reviewMode');
   pendingPhotos();workChanged();
   window.scrollTo(0,0);
@@ -2338,64 +2353,35 @@ $('gasKeyReset').onclick=()=>{
   toast('次回送信時に秘密キーを入力してください');
 };
 async function gasSend(secret, groups){
-  const body=JSON.stringify({action:'append',secret,groups});
+  const body=JSON.stringify(groups?{action:'append',secret,groups}:{action:'test',secret});
   const response=await fetch(GAS_URL,{method:'POST',credentials:'omit',
     headers:{'Content-Type':'text/plain;charset=UTF-8'},body});
   if(!response.ok)throw Error('通信エラー '+response.status);
   const result=await response.json();
   if(result.success!==true)throw Error(result.message||'GASエラー');
+  if(!groups){
+    if(typeof result.sheetName!=='string'||!result.sheetName.trim())throw Error('送信先を取得できません');
+    return result.sheetName;
+  }
   if(typeof result.sheetName!=='string'||!Number.isInteger(result.added)||!Number.isInteger(result.skipped)||!Number.isInteger(result.addedPhotos))throw Error('送信結果を確認できません');
   return result;
 }
 
 function validateBeforeSend(){
-  if(rowQueue().length)throw Error('事件数・事件行の確認が残っています。');
-  if(cropQueue().length)throw Error('切り抜き範囲の確認が残っています。');
-  const progress=stats();
-  if(progress.total!==progress.done)throw Error('文字起こしチェックが残っています。');
-  if(!window.reviewAvailable?.()||window.reviewSaving)throw Error('保存を確認してから送信してください。');
-  const active=[];
-  let skippedUnreviewed=0;
-  let skippedEmpty=0;
-  let rechecks=0;
-
-  for(let i=0;i<data.length;i++){
-    const p=data[i];
-    if(p.skippedAt)continue;
-    if(p.manualReview && (rowPending(p)||manualBlock(i)))throw Error((i+1)+'枚目 '+(manualBlock(i)||'写真全体の確認が必要です。'));
-    const ready=[];
-    for(const c of p.cases){
-      if(!Array.isArray(c.values)||c.values.length!==5||
-         !Array.isArray(c.status)||c.status.length!==5){
-        throw Error('確認データの形式が不正です');
-      }
-      // 文字起こしが空白の項目は判定不要。全項目が空白の事件は送信しない。
-      const nonempty=c.values.map(v=>String(v??'').trim()!=='');
-      if(!nonempty.some(Boolean)){
-        skippedEmpty++;
-        continue;
-      }
-      // 未確認の文字が残る事件は今回だけ保留し、次回の送信対象にする。
-      if(nonempty.some((hasText,j)=>hasText && !skipType(c,j) && c.status[j]!==1 && c.status[j]!==2)){
-        skippedUnreviewed++;
-        continue;
-      }
-      if(!completeNumber(c.values[2]))throw Error((i+1)+'枚目の事件番号が不完全です。原本で確認してください。');
-      const ci=p.cases.indexOf(c);
-      if(cols.some((_,j)=>needsWork(i,ci,j)))throw Error((i+1)+'枚目 '+(ci+1)+'行目に未解決の切り抜き・確認項目があります。');
-      ready.push(c);
-      rechecks+=nonempty.filter((hasText,j)=>hasText&&!skipType(c,j)&&c.status[j]===2).length;
-    }
-    if(ready.length)active.push({p:{...p,cases:ready},i});
+  if(!window.reviewAvailable?.()||window.reviewSaving||streamPending)throw Error('保存と受信の完了を確認してください。');
+  for(const p of data)if(!p.skippedAt)for(const c of p.cases){
+    if(!Array.isArray(c.values)||c.values.length!==5||!c.values.every(x=>typeof x==='string')||
+       !Array.isArray(c.status)||c.status.length!==5||!c.status.every(x=>[0,1,2].includes(x)))
+      throw Error('確認データの形式が不正です');
   }
-
-  if(!active.length){
-    throw Error(
-      '送信できる確認済みの事件がありません。\n'+
-      `未確認の事件：${skippedUnreviewed}件 ／ 全項目空白：${skippedEmpty}件`
-    );
+  const plan=reviewPlan();
+  if(plan.left){
+    const f=plan.texts[0]||plan.frames[0];
+    const where=f?(f.pi+1)+'枚目 '+(f.ci+1)+'行目 '+f.col+'列 '+reasonFor(f):(plan.rows[0]+1)+'枚目 事件行の確認';
+    throw Error('未解決 '+plan.left+'件。'+where);
   }
-  return {active,rechecks,skippedUnreviewed,skippedEmpty};
+  if(!plan.active.length)throw Error('送信対象の事件がありません。');
+  return {active:plan.active,rechecks:plan.normalAgain,skippedUnreviewed:0,skippedEmpty:plan.empty};
 }
 
 function setSheetStatus(message){
@@ -2404,48 +2390,49 @@ function setSheetStatus(message){
 
 /* スプレッドシート送信：実際のC～G列を照合して未登録の事件のみ追加 */
 $('sendSheet').onclick=async()=>{
-  if(!window.reviewAvailable?.()||!await window.flushReview())return;
-  if(sending)return;
+  if(sending||window.reviewSaving||!window.reviewAvailable?.()||!await window.flushReview()||sending)return;
   if(streamPending){alert('次の写真を処理中です。全写真の結果が確定してから送信してください。');return;}
-  if(rowQueue().length){
-    alert('手動確認が必要な写真があります。写真ごとの確認を完了してから送信してください。');
-    return;
-  }
-
+  if(reviewPlan().left)return finishView();
   let validation;
-  try{
-    validation=validateBeforeSend();
-  }catch(err){
-    alert(err.message);
-    return;
-  }
-
-  if(!confirm(
-    (data.some(photo=>photo.skippedAt)?`スキップした写真${data.filter(photo=>photo.skippedAt).length}枚は送信しません。\n\n`:'')+
-    (pendingRemote.length
-      ? `未処理の写真が${pendingRemote.length}枚あります（${pendingRemote.map(number=>`${number}枚目`).join('、')}）。この写真は今回の送信に含まれません。\n\n`
-      : '')+
-    'スプレッドシートの一番左のシートを確認し、\n'+
-    'C～G列が同じ事件は重複登録せず、未登録分だけ追記します。\n'+
-    '再チェックおよび指定2社の自動スキップのセルは赤色になります。\n'+
-    `今回の送信対象：${validation.active.reduce((n,x)=>n+x.p.cases.length,0)}件\n`+
-    `未確認のため保留：${validation.skippedUnreviewed}件\n`+
-    `全項目空白のため除外：${validation.skippedEmpty}件\n\n`+
-    '送信しますか？'
-  ))return;
-
+  try{validation=validateBeforeSend()}catch(e){return alert(e.message)}
   const secret=localStorage.getItem(GAS_KEY)||prompt('GASの秘密キーを入力してください');
   if(!secret)return;
+  const payload=v=>v.active.map(({p})=>p.cases.map(c=>({values:[...c.values],status:[...c.status]})));
+  const groups=payload(validation);
+  const snapshot=()=>JSON.stringify([data,photos.map(p=>p?.name),sources,pendingRemote,crops]);
+  const previous=snapshot();
   sending=true;
   $('sendSheet').disabled=true;
   const doneButton=$('sendSheetHere');
   if(doneButton)doneButton.disabled=true;
-  setSheetStatus('GASに送信しています…');
+  let submitted=false;
   try{
-    const groups=validation.active.map(({p})=>p.cases.map(c=>({values:[...c.values],status:[...c.status]})));
+    const target=await gasSend(secret);
+    const skippedPhotos=data.filter(p=>p.skippedAt).length;
+    if(!confirm([
+      '送信先：一番左のシート「'+target+'」',
+      '対象：'+groups.length+'枚・'+groups.flat().length+'事件',
+      '再チェック：'+validation.rechecks+'欄（赤背景）',
+      skippedPhotos?'スキップ：'+skippedPhotos+'枚を除外':'',
+      pendingRemote.length?'未処理：'+pendingRemote.length+'枚を除外':'',
+      '登録済みの同一内容は除外します。送信しますか？'
+    ].filter(Boolean).join('\n')))return;
+    const unchanged=()=>{
+      if(previous!==snapshot()||JSON.stringify(payload(validateBeforeSend()))!==JSON.stringify(groups))
+        throw Error('作業内容が変わりました。送信前にもう一度確認してください。');
+    };
+    unchanged();
     await window.courtCutSendSheetTraining?.(window.courtCutReview.trainingReview());
+    if(await gasSend(secret)!==target)throw Error('送信先シートが変更されたため中止しました。');
+    unchanged();
+    setSheetStatus('GASに送信しています…');
+    submitted=true;
     const result=await gasSend(secret,groups);
-    localStorage.setItem(GAS_KEY,secret);
+    try{localStorage.setItem(GAS_KEY,secret)}catch{}
+    if(result.sheetName!==target){
+      setSheetStatus('送信先の確認が必要です。再送しないでください。');
+      return alert('送信結果のシート名が異なります。「'+result.sheetName+'」を確認し、再送しないでください。');
+    }
     const {added,skipped,addedPhotos}=result;
     const sheet={title:result.sheetName};
     if(added===0){
@@ -2470,6 +2457,7 @@ $('sendSheet').onclick=async()=>{
       '再チェックおよび指定2社の自動スキップ項目は赤色で表示されます。'
     );
   }catch(err){
+    if(!submitted){setSheetStatus('未送信：'+err.message);return alert('未送信：'+err.message)}
     setSheetStatus('送信できませんでした：'+err.message);
     alert(
       '送信エラー：'+err.message+'\n\n'+
