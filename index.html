@@ -2,7 +2,7 @@
 <!doctype html>
 <html lang="ja">
 <head>
-<meta name="docstudio-release" content="2026.12.21.1">
+<meta name="docstudio-release" content="2026.12.21.2">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DocStudio Review</title>
@@ -263,6 +263,9 @@ body.combinedInput:not(.reviewMode) #nav{display:none!important}
   width:100%;border:1px solid #b9c8dc;border-radius:8px;
   padding:10px;font:inherit;color:inherit;background:#fff;
 }
+#appInfo dl{display:grid;grid-template-columns:1fr auto;gap:9px;width:100%;font-size:14px;margin:0}
+#appInfo dd{margin:0;text-align:right}
+#releaseLine{text-align:center;font-size:14px;padding-bottom:env(safe-area-inset-bottom)}
 #settingsDriveState{margin:0;overflow-wrap:anywhere}
 .trainingDetails{width:100%;margin:0}
 .trainingDetails dt{font-weight:700}
@@ -505,6 +508,12 @@ body.reviewMode .reviewBottomActions button{width:100%!important;min-width:0!imp
     <p id="imageCoverageDiagnostic" class="muted"></p>
     <p id="imageDiagnosticStatus" role="status"></p>
   </details>
+  <details id="appInfo" class="card settingsCard">
+    <summary>アプリ情報・診断</summary>
+    <h2>アプリ情報</h2><dl id="connectionInfo"></dl>
+    <h2>作業状況</h2><dl id="workInfo"></dl>
+  </details>
+  <p id="releaseLine" class="muted">iPhone版 <span id="appRelease"></span></p>
 </main>
 
 <main id="photoPage" hidden><div class="pageHead"><button id="leavePhoto" class="secondary">終了</button><button class="secondary" id="previousRow">前に戻る</button><strong>事件数・事件行の確認</strong></div>
@@ -582,11 +591,46 @@ let sending=false;
 
 const $=id=>document.getElementById(id);
 
+const iphoneVersion=document.querySelector('meta[name="docstudio-release"]').content;
+$('appRelease').textContent=iphoneVersion;
+let sheetsChecked=false;
+function infoRows(id,rows){
+  $(id).replaceChildren(...rows.flatMap(([label,value])=>{
+    const dt=document.createElement('dt'),dd=document.createElement('dd');
+    dt.textContent=label;dd.textContent=value;
+    return [dt,dd];
+  }));
+}
+function renderAppInfo(){
+  if($('settingsView').hidden||!$('appInfo').open)return;
+  const plan=reviewPlan(),{total,ok,again,done}=plan.progress;
+  const diag=window.reviewDiagnostics?.()||{};
+  const date=t=>Number.isFinite(t)&&t>0&&Number.isFinite(new Date(t).getTime())?
+    new Date(t).toLocaleString('ja-JP',{month:'long',day:'numeric',hour:'2-digit',minute:'2-digit'}):'未取得';
+  infoRows('connectionInfo',[
+    ['iPhone版',iphoneVersion],['Windows版',diag.version||'未取得'],
+    ['最終PC接続日時',date(diag.pc)],['Google Drive接続',diag.drive||'未確認'],
+    ['スプレッドシート接続',sheetsChecked?'接続確認済み':'未確認']
+  ]);
+  const rows=data.flatMap(p=>p.cases.filter(c=>!c.removedAt));
+  infoRows('workInfo',[
+    ['原本写真',photos.filter(p=>p?.file).length+'枚'],
+    ['検出事件（手動追加を除く）',rows.filter(c=>!c.addedManually).length+'件'],
+    ['確認対象',total+'項目'],['確認済み',ok+'項目'],['再チェック',again+'項目'],
+    ['未確認',(total-done)+'項目'],
+    ['切り抜き修正枠あり',rows.reduce((n,c)=>n+cols.filter((_,j)=>validManual(c.manualCrops?.[j])).length,0)+'欄'],
+    ['切り抜き修正待ち',plan.frames.length+'欄'],
+    ['スキップ写真',data.filter(p=>p.skippedAt).length+'枚'],
+    ['PCへ未送信（改善データ）',diag.queued==null?'未取得':diag.queued+'件'],
+    ['最終保存日時',date(diag.saved)]
+  ]);
+}
+$('appInfo').ontoggle=renderAppInfo;
 let mainScroll=0;
 $('openSettings').onclick=()=>{
   mainScroll=window.scrollY;
   $('mainView').hidden=true;
-  $('settingsView').hidden=false;
+  $('settingsView').hidden=false;renderAppInfo();
   $('leaveSettings').focus({preventScroll:true});
   window.scrollTo(0,0);
 };
@@ -716,6 +760,7 @@ function reviewPlan(){
     progress:{total,ok,again,done:ok+again}};
 }
 function stats(plan=reviewPlan()){
+  renderAppInfo();
   const {total,done,ok,again}=plan.progress;
   $('count').textContent=
     `確認進捗　${done} / ${total}項目`;
@@ -2538,10 +2583,11 @@ async function sha256(s){
 }
 
 $('gasKeyReset').onclick=()=>{
-  localStorage.removeItem(GAS_KEY);
+  localStorage.removeItem(GAS_KEY);sheetsChecked=false;renderAppInfo();
   toast('次回送信時に秘密キーを入力してください');
 };
 async function gasSend(secret, groups, pc=null){
+  sheetsChecked=false;
   const body=JSON.stringify(groups?{action:'append',secret,groups,...pc}:{action:'test',secret});
   const response=await fetch(GAS_URL,{method:'POST',credentials:'omit',
     headers:{'Content-Type':'text/plain;charset=UTF-8'},body});
@@ -2555,6 +2601,7 @@ async function gasSend(secret, groups, pc=null){
         if(pc.sheetId!==undefined&&pc.sheetId!==result.sheetId)throw Error('送信先が変わりました');
         pc.sheetId=result.sheetId;pc.target=result.sheetName;
       }
+      sheetsChecked=true;renderAppInfo();
       return result.sheetName;
   }
   if(typeof result.sheetName!=='string'||!Number.isInteger(result.added)||!Number.isInteger(result.skipped)||!Number.isInteger(result.addedPhotos))throw Error('送信結果を確認できません');
@@ -2676,6 +2723,7 @@ $('sendSheet').onclick=async()=>{
     if(localStorage.getItem(uncertainKey)!==marker)throw Error('送信記録を保存できません。');
     submitted=true;
     const result=await gasSend(secret,groups,pc);
+    sheetsChecked=true;renderAppInfo();
     if(pc&&result.pcRowsVersion!==1)throw Error('空行の登録を確認できません');
     try{localStorage.setItem(GAS_KEY,secret)}catch{}
     if(result.sheetName!==target){
@@ -2689,7 +2737,7 @@ $('sendSheet').onclick=async()=>{
     setSheetStatus(message);alert(message);
   }catch(err){
     const message=submitted?'送信結果が不明です。再送前にシートを確認してください。':'未送信：'+err.message;
-    setSheetStatus(message);alert(message);
+    renderAppInfo();setSheetStatus(message);alert(message);
   }finally{
     sending=false;
     $('sendMain').disabled=$('sendSheet').disabled=false;
@@ -2798,7 +2846,7 @@ render();
 })();
 </script>
 <script src="photo-work.js?v=1"></script>
-<script src="remote.js?v=35"></script>
+<script src="remote.js?v=36"></script>
 </body>
 </html>
 

@@ -36,16 +36,32 @@
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
+  let savedTime,queueCount,queueRoot,pcInfo;
+  const refreshInfo=()=>el('appInfo')?.ontoggle?.();
+  window.reviewDiagnostics=()=>{
+    const seen=pcInfo?.root===root?pcInfo:null;
+    return {saved:savedTime,queued:queueRoot===root?queueCount:null,
+      pc:seen?.time,version:seen?.version,
+      drive:!navigator.onLine?'オフライン':!token||Date.now()>=expires?'未接続':
+        seen?.ok?'接続済み':'未確認'};
+  };
+  for(const event of ['online','offline','pageshow'])window.addEventListener(event,refreshInfo);
   const writeMany = (entries,verifyWorkspace) => new Promise((resolve, reject) => {
     const transaction = db.transaction('state', 'readwrite');
     const state=transaction.objectStore('state');
     let failure;
-    transaction.oncomplete=resolve;
+    const work=entries.find(([key])=>key==='workspace');
+    const timestamp=work?.[1]?Date.now():null;
+    transaction.oncomplete=()=>{
+      resolve();
+      if(work){savedTime=timestamp;queueMicrotask(refreshInfo)}
+    };
     transaction.onerror=e=>{failure=e.target.error||transaction.error};
     transaction.onabort=()=>reject(failure||transaction.error||new DOMException('中断','AbortError'));
     try{for(const [key,value] of entries){
       if(value===undefined)state.delete(key);else state.put(value,key)
     }
+    if(work)state.put(timestamp,'workspaceSavedAt');
     if(verifyWorkspace){
       const check=state.get('workspace');
       check.onsuccess=()=>{
@@ -597,7 +613,7 @@
     }
     if (!response) throw Error('Google Driveの応答がありません。');
     if (response.status === 401) {
-      token = null;
+      token = null;refreshInfo();
       throw Error('Google Driveの認証期限が切れました。再接続してください。');
     }
     if (!response.ok) {
@@ -1305,7 +1321,8 @@
     const enabled=trainingConnection?.root===root ? trainingConnection.enabled : null;
     const protocol=trainingConnection?.root===root && trainingConnection.protocol===2;
     el('trainingEnabled').textContent=enabled===null?'PCへの接続確認後に表示します':enabled?'有効':'無効';
-    el('trainingQueued').textContent=records.length-waiting;
+    queueRoot=root;queueCount=records.length-waiting;
+    el('trainingQueued').textContent=queueCount;refreshInfo();
     el('trainingWaiting').textContent=waiting;
     el('trainingSaved').textContent=saved;
     el('trainingErrors').textContent=current.errors || 0;
@@ -1576,6 +1593,9 @@
       const connection = heartbeat ? await (await media(heartbeat.id)).json() : {};
       connectionRead=true;
       const stamp = connection.time || 0;
+      const version=connection.windowsVersion;
+      pcInfo={root,ok:true,time:stamp*1000,version:typeof version==='string'&&/^\d{4}\.\d{1,2}\.\d{1,2}\.\d{1,4}$/.test(version)?version:null};
+      refreshInfo();
       const offlineAfter = Math.max(75, Math.min(300, Number(connection.interval) || 10) * 3);
       el('remotePC').textContent = Date.now()/1000 - stamp < offlineAfter ? 'PC接続中' : 'PCオフライン';
       el('remoteLastConnection').textContent = stamp ? '最終接続 ' + new Date(stamp*1000).toLocaleString('ja-JP') : '';
@@ -1604,6 +1624,7 @@
           }).then(()=>trainingStatus(trainingState)).catch(workError).finally(()=>{activeTraining=null;});
       }
     } catch(error) {
+      if(!connectionRead){if(pcInfo)pcInfo.ok=false;refreshInfo()}
       if(!connectionRead)el('remotePC').textContent='PC接続状況を取得できません';
       throw error;
     } finally {
@@ -1692,6 +1713,7 @@
   };
   async function start() {
     db = await database();
+    savedTime=await read('workspaceSavedAt');
     el('openSettings').addEventListener('click', () => trainingStatus().catch(workError));
     el('trainingSend').onclick=async()=>{
       try {
