@@ -2,7 +2,7 @@
 <!doctype html>
 <html lang="ja">
 <head>
-<meta name="docstudio-release" content="2026.12.21.2">
+<meta name="docstudio-release" content="2026.12.22.1">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DocStudio Review</title>
@@ -358,10 +358,10 @@ body.reviewMode .reviewBottomActions button{width:100%!important;min-width:0!imp
 #photoPage .pageHead button{padding:9px;font-size:14px}
 #photoPage .pageHead{flex-wrap:wrap}
 #photoPage #manualReviewPhoto{display:block!important;width:100%;font-size:16px;padding:9px}
-#sendConfirm{width:min(94vw,410px);border:0;border-radius:18px;color:inherit}
+#discardDialog,#sendConfirm{width:min(94vw,410px);border:0;border-radius:18px;color:inherit}
 #sendConfirm p{white-space:pre-line;line-height:1.55}
 #sendConfirm button{width:100%;margin-top:8px}
-#sendConfirm::backdrop{background:#10243877}
+#discardDialog::backdrop,#sendConfirm::backdrop{background:#10243877}
 #rowList .caseLine{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px}
 #rowList .removeCase{color:#a02124;background:#fff1ef;font-size:14px;padding:10px}
 #removedRows button{width:100%;margin:4px 0}
@@ -420,11 +420,7 @@ body.reviewMode .reviewBottomActions button{width:100%!important;min-width:0!imp
   <button class="task secondary" id="rowBatch" disabled>事件数・事件行の確認</button><button class="task secondary" id="remainingTasks" hidden>残りの項目を確認</button><p id="pcNotice" hidden></p><button class="task ok" id="sendMain" hidden>スプレッドシートに送信</button><div class="toolbar mainFooter">
 
     <details id="skippedPhotos" hidden><summary id="skippedCount">スキップした写真</summary><div id="skippedList"></div></details>
-    <dialog id="discardDialog" aria-labelledby="discardQuestion">
-      <p id="discardQuestion"></p><form method="dialog" class="toolbar">
-        <button class="secondary" value="cancel" autofocus>キャンセル</button><button value="delete">削除する</button>
-      </form>
-    </dialog>
+
 
   </div>
 </section>
@@ -535,6 +531,11 @@ body.reviewMode .reviewBottomActions button{width:100%!important;min-width:0!imp
 </section>
 
 </main>
+    <dialog id="discardDialog" aria-labelledby="discardQuestion">
+      <p role="status" id="discardQuestion"></p><form method="dialog" class="toolbar">
+        <button class="secondary" value="cancel" autofocus>キャンセル</button><button value="delete">削除する</button>
+      </form>
+    </dialog>
 <dialog id="sendConfirm" aria-labelledby="sendTitle"><h2 id="sendTitle">送信内容の確認</h2><p id="sendSummary"></p>
 <label id="retryWarning" hidden><input type="checkbox" id="retryChecked"> 前回の送信結果が不明です。シートを照合し、重複しないことを確認しました。</label>
 <form method="dialog"><button value="cancel" class="secondary" autofocus>確認作業に戻る</button><button value="approve" id="approveSend">このまま送信する</button></form></dialog>
@@ -2354,32 +2355,59 @@ function resetInputs(){
   photos.forEach(photo=>{if(photo.url)URL.revokeObjectURL(photo.url);});
   photos=[];
   for(const key of [KEY,CROPS_KEY,MOVE_KEY,SOURCE_KEY,PENDING_REMOTE_KEY])localStorage.removeItem(key);
+  rowHistory=[];cropHistory=[];resolving=false;backTo=null;
+  $('photos').value='';
   pendingRemote=[]; page=cursor=0; onlyRecheck=false;
   document.body.classList.remove('reviewMode');
   render();
 }
 
-function confirmDiscard(pending){
-  const dialog=$('discardDialog');
-  const message=pending
-    ?'未送信のデータが残っています。削除すると、未送信の確認結果や修正内容が失われます。本当に削除しますか？'
-    :'現在の原本写真、JSON、文字と判定をこの端末から消去しますか？';
-  if(typeof dialog.showModal!=='function')return Promise.resolve(confirm(message));
-  $('discardQuestion').textContent=message;
-  dialog.returnValue='cancel';
-  return new Promise(resolve=>{
-    dialog.addEventListener('close',()=>resolve(dialog.returnValue==='delete'),{once:true});
-    dialog.showModal();
-  });
+let discardBusy=false;
+function boundedCheck(check,message){
+  let timer;
+  return Promise.race([check,new Promise((_,reject)=>{
+    timer=setTimeout(()=>reject(Error(message)),15000);
+  })]).finally(()=>clearTimeout(timer));
 }
-
 $('clear').onclick=async()=>{
-  if(sending||$('discardDialog').open)return;
+  const dialog=$('discardDialog'),question=$('discardQuestion'),form=dialog.querySelector('form');
+  if(sending||discardBusy||dialog.open)return;
+  discardBusy=true;
+  const lock=e=>e.preventDefault();
   try{
     if(!window.courtCutClearWork)throw Error('端末データを準備中です。');
-    const pending=await window.courtCutCheckTrainingBeforeClear();
-    if(!$('discardDialog').open && await confirmDiscard(pending) && !sending)await window.courtCutClearWork();
-  }catch(error){alert(error.message||'端末の入力を削除できませんでした。');}
+    form.hidden=true;
+    question.textContent='未送信のデータを確認しています';
+    dialog.addEventListener('cancel',lock);
+    dialog.showModal();
+    const pending=await boundedCheck(window.courtCutCheckTrainingBeforeClear(),'未送信データの確認がタイムアウトしました。消去していません。');
+    question.textContent=pending
+      ?'未送信のデータが残っています。削除すると、未送信の確認結果や修正内容が失われます。本当に削除しますか？'
+      :'現在の原本写真、OCR結果、確認内容をこの端末から消去しますか？';
+    dialog.removeEventListener('cancel',lock);
+    dialog.returnValue='cancel';
+    form.hidden=false;
+    form.querySelector('[value=cancel]').focus();
+    await new Promise(resolve=>dialog.addEventListener('close',resolve,{once:true}));
+    if(dialog.returnValue!=='delete'||sending)return;
+    form.hidden=true;
+    question.textContent='データを消去しています';
+    dialog.addEventListener('cancel',lock);
+    dialog.showModal();
+    await new Promise(resolve=>setTimeout(resolve,60));
+    await window.courtCutClearWork();
+    $('settingsView').hidden=true;
+    $('mainView').hidden=false;
+    scrollTo(0,0);
+  }catch(error){
+    if(dialog.open)dialog.close();
+    alert('端末の入力の消去処理で問題が発生しました。'+(error.message||error.name));
+  }finally{
+    if(dialog.open)dialog.close();
+    dialog.removeEventListener('cancel',lock);
+    form.hidden=false;
+    discardBusy=false;
+  }
 };
 
 function skipSnapshot(pi){
@@ -2846,7 +2874,7 @@ render();
 })();
 </script>
 <script src="photo-work.js?v=1"></script>
-<script src="remote.js?v=36"></script>
+<script src="remote.js?v=37"></script>
 </body>
 </html>
 

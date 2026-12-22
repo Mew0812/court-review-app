@@ -52,12 +52,16 @@
     let failure;
     const work=entries.find(([key])=>key==='workspace');
     const timestamp=work?.[1]?Date.now():null;
+    const timer=work&&work[1]===undefined?setTimeout(()=>{
+      try{transaction.abort();failure=Error('端末の保存領域の応答が遅いため消去を中止しました。')}catch{}
+    },20000):null;
     transaction.oncomplete=()=>{
+      clearTimeout(timer);
       resolve();
       if(work){savedTime=timestamp;queueMicrotask(refreshInfo)}
     };
     transaction.onerror=e=>{failure=e.target.error||transaction.error};
-    transaction.onabort=()=>reject(failure||transaction.error||new DOMException('中断','AbortError'));
+    transaction.onabort=()=>{clearTimeout(timer);reject(failure||transaction.error||new DOMException('中断','AbortError'))};
     try{for(const [key,value] of entries){
       if(value===undefined)state.delete(key);else state.put(value,key)
     }
@@ -1881,30 +1885,42 @@
 
   async function clearWork(){
     if(!workReady || busy || clearing)throw new RemoteError('処理中です。完了後にもう一度お試しください。');
+    const wait=async(task,stage)=>{
+      let timer;
+      try{
+        return await Promise.race([task,new Promise((_,reject)=>{
+          timer=setTimeout(()=>reject(Error(stage+'が完了しません。消去せずに中止しました。')),15000);
+        })]);
+      }finally{clearTimeout(timer)}
+    };
+    if(blocked||restoring||receiving||backupBusy)throw Error('保存・復元の状態を確認してください。');
+    await wait(workWrites,'作業の保存');
     clearing=true;
-    const current=reviewJob(currentJob());
-    const roots=new Set([activeSource,current?.name].filter(Boolean));
-    const discarded=jobs.filter(job=>roots.has(job.reviewRoot||job.name));
-    const names=new Set([...roots,...discarded.map(job=>job.name)]);
-    for(const job of discarded)job.discarded=true;
     try{
-      await activePoll?.catch(()=>{});
-      await activeTraining?.catch(()=>{});
-      await confirmations.catch(()=>{});
-      await workWrites.catch(()=>{});
-      const [pending,transfers,known,previous]=await Promise.all(['trainingPending','trainingTransfers','trainingKnown','discardedJobs'].map(read));
+      await wait(Promise.allSettled([activePoll,activeTraining]),'Google Drive通信');
+      await wait(Promise.all([confirmations,workWrites]),'作業の保存');
+      if(blocked||busy||receiving||restoring)throw Error('処理中です。完了後に再試行してください。');
+      const current=reviewJob(currentJob());
+      const roots=new Set([activeSource,current?.name,currentRequest?.name].filter(Boolean));
+      const removed=jobs.filter(job=>roots.has(job.reviewRoot||job.name));
+      const names=new Set([...roots,...removed.map(job=>job.name)]);
+      const [pending,transfers,known,previous]=await wait(Promise.all(['trainingPending','trainingTransfers','trainingKnown','discardedJobs'].map(read)),'端末データの読み込み');
       const clean=window.DocStudioPhotoWork.discardEntries(pending||{},transfers||{},known||{},names);
       const keys=new Set(['workspace','workspaceFiles','review:manual','preRecovery','recoveredPending']);
       for(const name of names)for(const prefix of ['result:','parts:','review:'])keys.add(prefix+name);
-      const kept=jobs.filter(job=>!job.discarded);
+      const kept=jobs.filter(job=>!job.discarded&&!names.has(job.name));
       await writeMany([...Array.from(keys,key=>[key,undefined]),['jobs',kept],['lastReview',null],['currentRequest',null],
         ['discardedJobs',[...new Set([...(previous||[]),...names])]],['trainingPending',clean.pending],
         ['trainingTransfers',clean.transfers],['trainingKnown',clean.known]]);
+      for(const job of removed)job.discarded=true;
+      remembered=[];rememberedTexts=[];metaKey='';needFiles=false;lastSafe='';
+      el('savedCount').textContent='';
+      queueCount=undefined;
       jobs=kept; activeSource=null; currentRequest=null;
       textOrder=[];inputType='';confirmedPairs={};combinedPending=false;
       review.resetInputs();
       syncPhotos();show('');hidePhotoProgress();renderInputOrder();
-    }catch(error){for(const job of discarded)delete job.discarded;throw error;}
+    }
     finally{clearing=false;updateSendButton();}
   }
 
