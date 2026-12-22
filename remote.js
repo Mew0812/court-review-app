@@ -536,17 +536,27 @@
     files.map(file => [file.name, file.size, file.lastModified])));
   const pendingInputs = key => jobs.some(job =>
     job.root === root && job.inputKey === key && activePhases.includes(job.phase));
+  window.guideRemote=()=>{
+    const job=visibleJob(),owner=reviewJob(job);
+    const pending=!!job&&!job.discarded&&(activePhases.includes(job.phase)||(job.phase==='complete'&&!job.received)||(job.phase==='uploading'&&busy));
+    return {connected:!!token&&Date.now()<expires&&navigator.onLine,
+      locked:busy||receiving||clearing||restoring,combined:combinedPending,pending,
+      received:!!owner?.received&&owner.name===activeSource,
+      unprocessed:!!owner?.assets&&photoOrder.length>owner.assets.length,
+      failed:job?.phase==='error'||!!owner?.outcome?.failed?.length};
+  };
   function updateSendButton() {
-    el('remoteSend').disabled = busy || receiving || inputType === 'combined' || !photoOrder.length ||
+    el('remoteSend').disabled = busy || receiving || window.guideRemote().pending || inputType === 'combined' || !photoOrder.length ||
       pendingInputs(inputKey(photoOrder, textOrder));
     el('photos').disabled = busy || receiving;
-    el('startReview').disabled = busy || receiving;
+
     const original = reviewJob(visibleJob());
     const retry = el('retryFailed');
     retry.hidden = !original?.outcome?.failed.length;
     retry.disabled = busy || receiving || jobs.some(job => job.reviewRoot === original?.name &&
       activePhases.includes(job.phase));
     el('clear').disabled = busy || receiving || clearing;
+    window.refreshGuide?.();
   }
   function outcome(payload) {
     const failed = (payload.remoteSummary?.failed || []).map(({photoNumber, reason}) => ({photoNumber, reason}));
@@ -1575,6 +1585,7 @@
     if(!workReady || !root || document.hidden || busy || clearing)return;
     if(!token || Date.now()>=expires){
       el('remotePC').textContent='Drive再接続待ち';
+      window.refreshGuide?.();
       return;
     }
     if (activePoll) {
@@ -1808,6 +1819,7 @@
     const check = () => poll().catch(error => errorText(error,showDrive));
     setInterval(check, 10000);
     document.addEventListener('visibilitychange', check);
+    for(const name of ['pageshow','offline','online'])window.addEventListener(name,()=>window.refreshGuide?.());
     window.addEventListener('pageshow', check);
     window.addEventListener('online', check);
     window.docStudioImageDiagnostic=logImageDiagnostic;
