@@ -96,7 +96,7 @@
     const {assets,...result}=saved;
     return result;
   }
-  const photoPositions = job => job.positions || job.assets.map((_,i)=>i+1);
+  const photoPositions = job => job.positions || job.assets.slice(0,job.initialCount).map((_,i)=>i+1);
   const nonce = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
   const hex = async buffer => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', buffer)),
     n => n.toString(16).padStart(2, '0')).join('');
@@ -105,7 +105,7 @@
   async function showPhotoProgress(job, status={}, files=[], updated) {
     if(job!==visibleJob() || !el('remoteProgress'))return;
     const owner=reviewJob(job);
-    if(!owner)return;
+    if(!owner?.assets)return;
     const durable=await readResult(owner.name);
     if(job!==visibleJob())return;
     const payload=durable ? JSON.parse(durable.raw) : {};
@@ -125,7 +125,9 @@
       json:'JSON生成・検証',return:'Driveへ返送'};
     const time=seconds=>new Date(seconds*1000).toLocaleTimeString('ja-JP');
     const counts={success:0,failed:0,processing:0,waiting:0};
-    const rows=owner.assets.map((asset,index)=>{
+    const rows=owner.assets.concat(review.photoFiles().slice(owner.assets.length).map(file=>({name:file.name}))).map((asset,index)=>{
+      if(index>=owner.assets.length)return {p:index+1,asset,label:'未依頼'};
+      if(job.phase==='uploading'&&positions.includes(index+1))return {p:index+1,asset,label:job.uploadError?'送信再開待ち':'送信中'};
       const p=index+1;
       const photo=(requestedRetry.has(p) ? retryStates[p] : photoStates[p]) || {};
       const state=photo.state;
@@ -171,7 +173,7 @@
     const progress=el('remoteProgress');
     const summary=el('pcSummary');
     if(summary){
-      const total=owner.assets.length,done=counts.success+counts.failed+manual.size;
+      const total=Math.max(owner.assets.length,review.photoFiles().length),done=counts.success+counts.failed+manual.size;
       summary.hidden=false;
       el('pcTotal').textContent=done+' / '+total+'枚';
       el('nOk').textContent=counts.success;el('nCheck').textContent=manual.size;el('nBad').textContent=counts.failed;
@@ -204,7 +206,7 @@
       li.textContent=p+'枚目　'+asset.name+' ／ '+label+(detail?'（'+detail+'）':'');
       if(manual.has(p)&&received.has(p)){
         const b=document.createElement('button');b.type='button';b.className='secondary';
-        const active=()=>activeSource===owner.name&&review.photoFiles()[p-1]?.name===asset.name;
+        const active=()=>activeSource===owner.name&&!!review.photoFiles()[p-1];
         b.textContent=li.textContent+(active()?' ／ '+review.manualReason(p-1):'');
         b.onclick=()=>{if(!active())return alert('該当する依頼の確認データを開いてください。');review.openManual(p-1)};
         li.replaceChildren(b);
@@ -326,6 +328,82 @@
     return restored;
   }
 
+  // The first request owns the block. Child requests keep their own immutable wire IDs.
+  const blockOwner=()=>jobs.find(j=>activeSource && j.name===activeSource&&!j.discarded) || reviewJob(currentJob());
+  window.reviewBlockId=()=>activeSource;
+  const hashes=new WeakMap();
+  async function fingerprint(file){
+    if(!hashes.has(file))hashes.set(file,await hex(await file.arrayBuffer()));
+    return hashes.get(file);
+  }
+  async function addOriginals(selected){
+    if(!workReady||blocked||restoring||clearing)throw Error('保存状態を確認してください。');
+    const old=review.photoFiles(),owner=blockOwner(),known=new Set(),fresh=[];
+    for(const [i,file] of old.entries()){
+      const asset=owner?.assets?.[i];
+      const id=owner?.uploaded?.[asset?.key];
+      known.add(file?.size?await fingerprint(file):id);
+    }
+    for(const file of selected){
+      const id=await fingerprint(file);
+      if(!known.has(id)){known.add(id);fresh.push(file)}
+    }
+    if(!fresh.length)return review.toast('選択した写真はすべて追加済みです');
+    if(old.length+fresh.length>500)throw Error('1ブロックの上限は500枚です。');
+    if(!sameOrder(old,review.photoFiles())||clearing||restoring)throw Error('作業が変わりました。写真を選び直してください。');
+    const duplicates=selected.length-fresh.length;
+    review.loadPhotoFiles(old.concat(fresh),true,duplicates?fresh.length+'枚追加・重複'+duplicates+'枚を除外':null);
+    syncPhotos();renderInputOrder();await saveWork(true,true);
+    if(visibleJob()?.assets)await showPhotoProgress(visibleJob());
+  }
+  function unrequested(){
+    const owner=blockOwner();
+    if(owner&&!owner.assets)return 0;
+    if(textOrder.length)return photoOrder.length;
+    if(!owner && (activeSource||review.snapshot().data.some(p=>p.cases.length)))return 0;
+    return Math.max(0,photoOrder.length-(owner?.assets?.length||0));
+  }
+  async function submitBatch(files){
+    if(!await window.flushReview())throw Error('写真の保存を確認してください。');
+    const owner=blockOwner();
+    const interrupted=jobs.find(j=>owner&&(j.reviewRoot||j.name)===owner.name&&j.phase==='uploading'&&!j.skipRetry&&!j.discarded);
+    if(interrupted){
+      if(interrupted.root!==root)throw Error('元のDrive接続を確認してください。');
+      currentRequest={name:interrupted.name,hidden:false};
+      await write('currentRequest',currentRequest);
+      try{await uploadFiles(interrupted)}
+      catch(e){interrupted.uploadError=true;await persist();throw e}
+      return;
+    }
+    if(!unrequested()||window.guideRemote().pending||owner?.pcRetry)return;
+    if(owner?.received&&!activeSource&&owner.outcome?.failed?.length===owner.assets.length){
+      const saved=await readResult(owner.name);
+      if(saved && !JSON.parse(saved.raw).photos.length && !review.snapshot().data.some(p=>p.cases.length)){
+        activeSource=owner.name;
+        review.setPendingRemote(owner.outcome.failed.map(x=>x.photoNumber));
+        await saveWork(true,true);
+        await write('lastReview',owner.name);
+      }
+    }
+    if(owner&&(!owner.received||owner.name!==activeSource||owner.root!==root||owner.mode!=='ocr'))
+      throw Error('前の依頼の受信と接続先を確認してください。');
+    const offset=owner?.assets?.length||0, names=new Set(), ids=[],batch=[];
+    for(const [i,file] of files.entries()){
+      if(i<offset){
+        const id=await fingerprint(file);
+        if(id!==owner.uploaded?.[owner.assets[i].key])throw Error('保存された原本の対応を確認してください。');
+        continue;
+      }
+      ids.push(await fingerprint(file));
+      let name=file.name;
+      while(names.has(name.toLowerCase()))name=(i+1)+'-'+name;
+      names.add(name.toLowerCase());
+      batch.push(name===file.name?file:new File([file],name,{type:file.type,lastModified:file.lastModified}));
+    }
+    const meta=owner?{reviewRoot:owner.name,incremental:true,positions:batch.map((_,i)=>offset+i+1)}:{};
+    await queueFiles(batch,[],JSON.stringify([owner?.name,ids]),{mode:'ocr',...meta});
+  }
+
   function syncPhotos() {
     const files=review.photoFiles();
     if (!sameOrder(files,photoOrder)) photoOrder=files;
@@ -401,7 +479,7 @@
       blocked=false;
       el('saveNotice').hidden=true;
       for(const id of ['mainView','settingsView','reviewTop','photoPage','editor'])el(id).inert=false;
-      review.render();
+      review.render();updateSendButton();
       await queueReviewSnapshot().catch(workError);
     }catch(e){if(!workReady)failWork(e,'復元中')}
     finally{el('saveRetry').disabled=false}
@@ -436,7 +514,8 @@
         catch(e){if(!e.message.includes('PCに取得を依頼')||pass===2)break;
           await new Promise(resolve=>setTimeout(resolve,3000))}
       }
-      const id=job.ids?.[4+i];
+      const child=jobs.find(j=>j.incremental&&j.reviewRoot===job.name&&j.positions.includes(i+1));
+      const id=child?child.ids?.[4+child.positions.indexOf(i+1)]:job.ids?.[4+i];
       if(current()&&id&&token&&Date.now()<expires){
         const f=await (await media(id)).blob();
         if(await matches(f,asset,sha)&&current())return Boolean(await repairPhoto(i,src,'file',f));
@@ -538,16 +617,16 @@
     job.root === root && job.inputKey === key && activePhases.includes(job.phase));
   window.guideRemote=()=>{
     const job=visibleJob(),owner=reviewJob(job);
-    const pending=!!job&&!job.discarded&&(activePhases.includes(job.phase)||(job.phase==='complete'&&!job.received)||(job.phase==='uploading'&&busy));
+    const pending=!!owner?.pcRetry?.submitted||!!job&&!job.discarded&&(activePhases.includes(job.phase)||(job.phase==='complete'&&!job.received)||(job.phase==='uploading'&&busy));
     return {connected:!!token&&Date.now()<expires&&navigator.onLine,
       locked:busy||receiving||clearing||restoring,combined:combinedPending,pending,
       received:!!owner?.received&&owner.name===activeSource,
-      unprocessed:!!owner?.assets&&photoOrder.length>owner.assets.length,
+      resumeUpload:job?.phase==='uploading',count:unrequested(),unprocessed:!!unrequested()||job?.phase==="uploading",
       failed:job?.phase==='error'||!!owner?.outcome?.failed?.length};
   };
   function updateSendButton() {
     el('remoteSend').disabled = busy || receiving || window.guideRemote().pending || inputType === 'combined' || !photoOrder.length ||
-      pendingInputs(inputKey(photoOrder, textOrder));
+      blocked || (!unrequested()&&currentJob()?.phase!=='uploading') || pendingInputs(inputKey(photoOrder, textOrder));
     el('photos').disabled = busy || receiving;
 
     const original = reviewJob(visibleJob());
@@ -742,11 +821,12 @@
     if (texts.some(file => !/\.json$/i.test(file.name))) {
       throw new RemoteError('文字起こしには拡張子が .json のファイルを選んでください。');
     }
-    if ([originals, texts].some(files => new Set(files.map(file => file.name.toLowerCase())).size !== files.length)) {
+    if (texts.length && blockOwner())throw Error('追加処理では写真だけを選択してください。');
+    if (texts.length && [originals, texts].some(files => new Set(files.map(file => file.name.toLowerCase())).size !== files.length)) {
       throw new RemoteError('同名の写真またはJSONが含まれています。名前を区別してから選び直してください。');
     }
     if (!texts.length) {
-      await queueFiles(originals, [], inputKey(originals, []), {mode:'ocr'});
+      await submitBatch(originals);
       return;
     }
     const result = await pairing(originals,texts);
@@ -781,13 +861,28 @@
         inputKey:key, ...retry,
         assets:files.map((file, i) => ({file, name:file.name, size:file.size,
           key:i < originals.length ? 'photo-' + i : 'text-' + (i - originals.length)}))};
+      if(job.incremental){
+        const parent=reviewJob(job);
+        const hashes=await Promise.all(job.assets.map(a=>fingerprint(a.file)));
+        if(parent.assets.length+1!==job.positions[0])throw Error('依頼の順序を確認してください。');
+        parent.initialCount??=parent.assets.length;
+        for(const [i,asset] of job.assets.entries()){
+          const key='photo-'+parent.assets.length;
+          parent.assets.push({...asset,key});
+          parent.uploaded[key]=hashes[i];
+        }
+      }
       jobs.unshift(job);
     }
     delete job.uploadError;
-    await persist();
-    if(!job.skipRetry){
-      currentRequest = {name:job.name,hidden:false};
-      await write('currentRequest',currentRequest);
+    const next=job.skipRetry?null:{name:job.name,hidden:false};
+    try{
+      await writeMany(next?[['jobs',jobs],['currentRequest',next]]:[['jobs',jobs]]);
+      if(next)currentRequest=next;
+    }catch(e){
+      failWork(e,'処理依頼の保存');
+      jobs=await read('jobs')||[];
+      throw e;
     }
     if(job.reviewRoot && !job.skipRetry && activeSource===job.reviewRoot)review.setStreamPending(true);
     try {
@@ -809,14 +904,14 @@
     const previous=saved&&JSON.parse(saved.raw).photos.find(photo=>photo.photoNumber===index+1);
     const asset=saved?.assets[index];
     const file=review.photoFiles()[index];
-    if(!owner || !previous || !asset || !file || asset.name!==file.name || root!==owner.root)
+    if(!owner || !previous || !asset || !file || root!==owner.root)
       throw new RemoteError('現在のPC依頼と原本を照合できません。');
     const hash=await hex(await file.arrayBuffer());
     if(hash!==owner.uploaded?.[asset.key])throw new RemoteError('再処理する原本が元の依頼と一致しません。');
     if(!token||Date.now()>=expires)await connect();
     review.setRetryStatus(index,'再処理中');
     try{
-      await queueFiles([file],[],'skipped:'+owner.name+':'+(index+1),
+      await queueFiles([asset.file],[],'skipped:'+owner.name+':'+(index+1),
         {reviewRoot:owner.name,positions:[index+1],skipRetry:true,mode:'ocr'});
     }catch(error){review.setRetryStatus(index,'再処理の送信失敗');throw error;}
   }
@@ -869,6 +964,14 @@
     const failures = JSON.parse(saved.raw).remoteSummary?.failed || [];
     if (!failures.length) return;
     const positions = failures.map(failure => failure.photoNumber);
+    if(positions.some(n=>jobs.some(j=>j.incremental&&j.reviewRoot===original.name&&j.positions.includes(n)))){
+      // The PC archives each batch separately. Explicit retry may upload only failed originals.
+      const selected=positions.map(n=>saved.assets[n-1]);
+      for(const asset of selected)if(!asset?.file||await fingerprint(asset.file)!==original.uploaded?.[asset.key])
+        throw new RemoteError('再処理する原本を確認してください。');
+      return queueFiles(selected.map(a=>a.file),[],'failed:'+original.name+':'+positions.join(','),
+        {reviewRoot:original.name,positions,mode:'ocr',failedBatch:true});
+    }
     if (original.mode === 'ocr' || (original.photoProgress===1 && original.photoStates)) {
       if (!token || Date.now() >= expires) await connect();
       const photos=positions.map(photoNumber=>({
@@ -987,6 +1090,22 @@
       await persist();
     }
     const [folder, control, ready, result, ...assetIds] = job.ids;
+    // A lost response to request.json must not start another OCR job.
+    if(job.submitting){
+      let packet;
+      try{packet=await (await media(ready)).json()}
+      catch(e){if(e.status!==404)throw e}
+      if(packet!==undefined){
+        if(packet?.job!==job.name||packet.control!==control||packet.result!==result||
+          JSON.stringify(packet.positions)!==JSON.stringify(job.positions)||
+          JSON.stringify(packet.parts)!==JSON.stringify(job.partIds)||
+          packet.files?.length!==job.assets.length||job.assets.some((a,i)=>
+            packet.files[i]?.id!==assetIds[i]||packet.files[i].key!==a.key||
+            !job.uploaded?.[a.key]||packet.files[i].sha256!==job.uploaded[a.key]))
+          throw new RemoteError('送信済み依頼の照合に失敗しました。再送を保留します。');
+        return queued(job);
+      }
+    }
     await create({id:folder, name:job.name, parents:[job.root], mimeType:folderType},undefined);
     const manifest = [];
     job.uploaded ||= {};
@@ -994,8 +1113,20 @@
       showJob(job,'送信中 ／ ' + (i+1) + ' / ' + job.assets.length + ' ファイル');
       let sha256=job.uploaded[asset.key];
       if(!sha256){
-        sha256 = await hex(await asset.file.arrayBuffer());
-        await create({id:assetIds[i], name:asset.key, parents:[folder]}, asset.file);
+        sha256=await fingerprint(asset.file);
+        let present=false;
+        if(job.inFlight===asset.key){
+          try{
+            const prior=await media(assetIds[i]);
+            if(await hex(await prior.arrayBuffer())!==sha256)throw new RemoteError('転送済み原本が一致しません。');
+            present=true;
+          }catch(e){if(e.status!==404)throw e}
+        }
+        if(!present){
+          job.inFlight=asset.key;await persist();
+          await create({id:assetIds[i], name:asset.key, parents:[folder]}, asset.file);
+        }
+        delete job.inFlight;
         job.uploaded[asset.key]=sha256;
         await persist();
       }
@@ -1003,10 +1134,14 @@
     }
     await create({id:control, name:'control.json', mimeType:'application/json', parents:[folder]},
       object({attempt:job.attempt}));
-    job.photoProgress=1;
+    job.photoProgress=1;job.submitting=true;await persist();
     await create({id:ready, name:'request.json', mimeType:'application/json', parents:[folder]},
       object({version:1, job:job.name, control, result, files:manifest, positions:job.positions, mode:job.mode,
         parts:job.partIds, photoProgress:job.photoProgress,manualReview:1}));
+    await queued(job);
+  }
+  async function queued(job){
+    delete job.submitting;delete job.uploadError;
     job.phase = 'queued';
     job.assets = job.assets.filter(asset => asset.key.startsWith('photo'));
     await persist();
@@ -1095,9 +1230,15 @@
     if (!original) throw new RemoteError('再処理結果の反映に必要な元の依頼が端末にありません。');
     const payload = JSON.parse(original.raw);
     const retried = JSON.parse(saved.raw);
+    payload.remoteSummary ||= {total:original.assets.length,failed:[]};
     const photos = new Map(payload.photos.map(photo => [photo.photoNumber, photo]));
     const failures = new Map(payload.remoteSummary.failed.map(failure => [failure.photoNumber, failure]));
+    if(job.incremental){
+      payload.remoteSummary.total=original.assets.length;
+      for(const position of job.positions)if(!photos.has(position))failures.set(position,null);
+    }
     for (const photo of retried.photos) {
+      if(job.incremental||job.failedBatch)photo.trainingJob=job.name;
       if (!failures.has(photo.photoNumber)) continue;
       photos.set(photo.photoNumber, photo);
       failures.delete(photo.photoNumber);
@@ -1108,7 +1249,7 @@
     payload.photos = [...photos.values()].sort((a,b) => a.photoNumber-b.photoNumber);
     payload.remoteSummary.failed = [...failures.values()].sort((a,b) => a.photoNumber-b.photoNumber);
     validate(payload, original.assets);
-    const combined = {...original, raw:JSON.stringify(payload)};
+    const combined = {...original, partial:false,raw:JSON.stringify(payload)};
     await write(key, cachedResult(combined));
     return combined;
   }
@@ -1119,6 +1260,14 @@
     const snapshot = review.snapshot();
     const payload = JSON.parse(saved.raw);
     const originals = saved.assets.map(asset => asset.file);
+    if(!saved.manual && job===blockOwner() && originalFiles.length>=originals.length){
+      for(const [i,asset] of saved.assets.entries()){
+        if(job.uploaded?.[asset.key] && await fingerprint(originalFiles[i])!==job.uploaded[asset.key])throw Error('原本が異なるため取り込みを保留しました。');
+        originals[i]=originalFiles[i];
+      }
+    }
+    if(!saved.manual && job===blockOwner() && originalFiles.length>originals.length)
+      originals.push(...originalFiles.slice(originals.length));
     const indices = saved.manual ? saved.indices || combinedIndices(payload.photos,originals) :
       payload.photos.map(photo=>photo.photoNumber-1);
     let state = snapshot;
@@ -1177,7 +1326,8 @@
       }
     } else {
       const payload=photo ? {version:1,photos:[photo]} : JSON.parse(saved.raw);
-      const loaded=await review.loadReviewJSON(new File([photo?JSON.stringify(payload):saved.raw],saved.result,
+      if(job.incremental||job.failedBatch)payload.photos=payload.photos.filter(p=>job.positions.includes(p.photoNumber));
+      const loaded=await review.loadReviewJSON(new File([JSON.stringify(payload)],saved.result,
         {type:'application/json'}),payload.photos.map(photo=>photo.photoNumber-1),true);
       if(!loaded)throw new RemoteError('写真の確認項目を追加できませんでした。');
       review.setPendingRemote(outcome(JSON.parse(saved.raw)).failed.map(item=>item.photoNumber));
@@ -1187,10 +1337,10 @@
   }
 
   async function receiveParts(job, files) {
-    if (!job.partIds?.length || job.skipRetry) return;
-    const positions=job.positions || job.assets.map((_,i)=>i+1);
+    if (!job.partIds?.length || job.skipRetry || job.received || await discarded(job)) return;
+    const positions=photoPositions(job);
     const owner=reviewJob(job);
-    if(!owner || await discarded(owner))return;
+    if(!owner || owner!==blockOwner() || await discarded(owner))return;
     const target='result:'+owner.name, receipt='parts:'+job.name;
     const received=await read(receipt) || {};
     for(const [i,position] of positions.entries()) {
@@ -1216,6 +1366,7 @@
             throw new RemoteError('保存済みの写真結果と受信内容が一致しません。');
           }
           photo=existing || packet.photo;
+          if(job.incremental||job.failedBatch){photo.trainingJob=job.name;payload.remoteSummary.total=owner.assets.length}
           if(!existing)payload.photos.push(photo);
           payload.remoteSummary.failed=payload.remoteSummary.failed.filter(failure=>failure.photoNumber!==position);
           saved={...saved,raw:JSON.stringify(payload),result:'写真別結果.json',assets:owner.assets,partial:true};
@@ -1509,6 +1660,14 @@
     startReview();
   }
   async function receive(job, status, files) {
+    if(await discarded(job))return;
+    if(job.incremental){
+      const parent=reviewJob(job);
+      if(!parent||parent!==blockOwner()||job.positions.some((p,i)=>{
+        const key=parent.assets[p-1]?.key,hash=job.uploaded?.[job.assets[i]?.key];
+        return !key||!hash||hash!==parent.uploaded?.[key];
+      }))throw Error('追加依頼と原本の対応を確認してください。');
+    }
     let saved = await readResult(job.name);
     if (!saved || saved.sha256 !== status.sha256) {
       showJob(job,'結果を受信中');
@@ -1813,9 +1972,11 @@
       updateSendButton();
     };
     el('exitReview').addEventListener('click', updateSendButton);
-    el('photos').addEventListener('change', () => {
-      syncPhotos(); renderInputOrder(); saveWork(true).catch(workError);
-    });
+    el('photos').onchange=e=>{
+      const files=Array.from(e.target.files||[]);
+      e.target.value='';
+      if(files.length)return run(()=>addOriginals(files))();
+    };
     const check = () => poll().catch(error => errorText(error,showDrive));
     setInterval(check, 10000);
     document.addEventListener('visibilitychange', check);
@@ -1967,6 +2128,7 @@
     const state=copySafe(review.snapshot()),job=activeSource,at=new Date().toISOString();
     requireBackup(workReady&&state.data.length&&!clearing&&!restoring,'復元中または作業データがありません');
     const body={version:1,app:'DocStudio Review',job,at,state,photos:await identify(state,job,false),
+      requests:jobs.filter(j=>job&&(j.reviewRoot||j.name)===job&&!j.discarded).map(j=>({id:j.name,positions:photoPositions(j),phase:j.phase,received:!!j.received})),
       ocr:null,pending:null,updates:copySafe(review.trainingReview())};
     try{
       const [result,pending,transfers]=await Promise.race([Promise.all([readResult(job),read('trainingPending'),read('trainingTransfers')]),new Promise((_,reject)=>setTimeout(reject,5000))]);

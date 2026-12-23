@@ -2,7 +2,7 @@
 <!doctype html>
 <html lang="ja">
 <head>
-<meta name="docstudio-release" content="2026.12.22.2">
+<meta name="docstudio-release" content="2026.12.23.1">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DocStudio Review</title>
@@ -1039,7 +1039,7 @@ async function updateGuide(plan=reviewPlan()){
   $('addPhoto').disabled=$('photos').disabled;
   connect.disabled=!!remote.locked;
   $('addPhoto').textContent=photos.length?'写真を追加（'+photos.length+'枚）':'写真を追加';
-  $('remoteSend').textContent=waiting?'PCで処理中…':'PCに処理を依頼';
+  $('remoteSend').textContent=waiting?'PCで処理中…':remote.resumeUpload?'送信を再開':'PCに処理を依頼'+(remote.count?'（'+remote.count+'枚）':'');
   send.innerHTML='スプレッドシート<wbr>に送信';
   send.disabled=true;
   for(const [id,left,unit] of steps){
@@ -2266,14 +2266,7 @@ function render(){
 }
 
 /* 写真の読み込み */
-$('photos').onchange=e=>{
-  const files=Array.from(e.target.files || []);
-  if(files.length)loadPhotoFiles([...photos.map(photo=>photo.file),...files.filter(file=>
-    !photos.some(photo=>photo.file.name===file.name&&photo.file.size===file.size&&photo.file.lastModified===file.lastModified))],true);
-  e.target.value='';
-};
-
-function loadPhotoFiles(files, preserve=false){
+function loadPhotoFiles(files, preserve=false, notice=null){
   const previous=photos;
   photos=files.map((file,index)=>previous[index]?.file===file ? previous[index] : {name:file.name,file,url:null});
   previous.forEach(p=>{if(p && !photos.includes(p) && p.url)URL.revokeObjectURL(p.url);});
@@ -2283,7 +2276,7 @@ function loadPhotoFiles(files, preserve=false){
   if(preserve)render();
   else {page=0;resumeFromSaved();}
   const remaining=stats().total-stats().done;
-  toast(`${files.length}枚の写真を読み込みました。未確認：${remaining}項目`);
+  toast(notice || `${files.length}枚の写真を読み込みました。未確認：${remaining}項目`);
 }
 
 async function loadReviewJSON(file, photoIndices, append=false, replaceSkipped=false){
@@ -2324,6 +2317,7 @@ async function loadReviewJSON(file, photoIndices, append=false, replaceSkipped=f
 
       /* 同じJSONを再読み込みしても確認済み判定を初期化しない。 */
       const sourceId=await reviewSourceId(item);
+      if(append && sources[index]===sourceId)continue;
       const freshChoice=item.manualReview===true && item.layoutCandidates?.length>1 &&
         item.cases.length>0 && !data[index].cases.length && !data[index].selectedPanel;
       if(data[index].panelChoiceRequired && sources[index]===sourceId)continue;
@@ -2478,6 +2472,7 @@ function resetInputs(){
   rowHistory=[];cropHistory=[];resolving=false;backTo=null;
   $('photos').value='';
   localStorage.removeItem(sentKey);
+  localStorage.removeItem(batchReceiptKey);
   pendingRemote=[]; page=cursor=0; onlyRecheck=false;
   document.body.classList.remove('reviewMode');
   render();
@@ -2762,12 +2757,13 @@ async function gasSend(secret, groups, pc=null){
   return result;
 }
 
-function validateBeforeSend(preview=false){
+function validateBeforeSend(preview=false,omit=null){
   if(!window.reviewAvailable?.()||(!preview&&window.reviewSaving)||streamPending||window.guideRemote?.().pending)throw Error('保存と受信の完了を確認してください。');
   const counts={unchecked:0,recheck:0,incomplete:0,crop:0,empty:0,removed:0,skipped:0,rows:0,missing:0};
   const groups=[],indices=[];
   counts.pc=pcNotes();counts.held=0;
   data.forEach((p,pi)=>{
+    if(omit?.has(pi))return;
     if(p.skippedAt){counts.skipped++;return}
     if(rowPending(p))counts.rows++;
     const group=[];
@@ -2807,6 +2803,22 @@ function validateBeforeSend(preview=false){
   return {groups,indices,total,counts};
 }
 
+// Only a confirmed receipt for this block, destination and exact group can suppress an upload.
+const batchReceiptKey='docstudio.review.groups.v1';
+async function sheetDelta(v,target){
+  const block=window.reviewBlockId?.();
+  if(!block)return {request:v};
+  const scope=await sha256(JSON.stringify([block,target]));
+  const prev=JSON.parse(localStorage.getItem(batchReceiptKey)||'null');
+  const digests=await Promise.all(v.groups.map((g,k)=>signature({groups:[g],indices:[v.indices[k]]})));
+  const keys=Object.fromEntries(v.indices.map((i,k)=>[i,digests[k]]));
+  const keep=v.indices.map((i,k)=>scope!==prev?.scope||prev?.keys?.[i]!==digests[k]);
+  const receipt={scope,keys:{...(prev?.scope===scope?prev.keys:{}),...keys}};
+  // Preserve the existing explicit resend path and coupled partial-send validation.
+  if(!keep.includes(true)||!keep.includes(false)||v.counts.pc.length)return {request:v,receipt};
+  const request=validateBeforeSend(false,new Set(v.indices.filter((i,k)=>!keep[k])));
+  return {request,receipt};
+}
 const uncertainKey='docstudio.review.pendingSheet.v1';
 function approveSheet(target,v,prior){
   const d=$('sendConfirm'),c=v.counts,check=$('retryChecked'),approve=$('approveSend');
@@ -2850,7 +2862,7 @@ $('sendSheet').onclick=async()=>{
   try{secret=localStorage.getItem(GAS_KEY)||prompt('GASの秘密キーを入力してください')}
   catch{return alert('端末の保存領域を利用できないため送信を中止しました。')}
   if(!secret)return;
-  const {groups,total}=validation;
+
   const snapshot=()=>JSON.stringify([data,photos.map(p=>p?.name),sources,pendingRemote,crops]);
   const previous=snapshot();
   sending=true;updateGuide();
@@ -2863,7 +2875,9 @@ $('sendSheet').onclick=async()=>{
     const target=await gasSend(secret,null,pc);
     const prior=localStorage.getItem(uncertainKey);
     const sentHash=await signature(validation);
-    if(!await approveSheet(target,validation,prior))return;
+    const {request,receipt}=await sheetDelta(validation,target);
+    const {groups,total}=request;
+    if(!await approveSheet(target,request,prior))return;
     const unchanged=()=>{
       if(previous!==snapshot()||JSON.stringify(validateBeforeSend())!==JSON.stringify(validation)||localStorage.getItem(uncertainKey)!==prior)
         throw Error('作業内容が変わりました。送信前にもう一度確認してください。');
@@ -2888,6 +2902,7 @@ $('sendSheet').onclick=async()=>{
     const {added,skipped,addedPhotos}=result;
     if(added<0||skipped<0||added+skipped!==total||addedPhotos<0||addedPhotos>groups.length)throw Error('受領件数が一致しません。');
     if(localStorage.getItem(uncertainKey)===marker){
+      if(receipt)localStorage.setItem(batchReceiptKey,JSON.stringify(receipt));
       localStorage.setItem(sentKey,sentHash);
       localStorage.removeItem(uncertainKey);
     }
@@ -2909,7 +2924,7 @@ function reviewSourceId(item) {
 }
 
 window.courtCutReview = Object.freeze({
-  render,skipType,openManual,manualReason,resetInputs,
+  toast,render,skipType,openManual,manualReason,resetInputs,
   renderSkippedPhotos,
   photoIsSkipped: index => Boolean(data[index]?.skippedAt),
   setRetryStatus(index,status){if(data[index]?.skippedAt){data[index].retryStatus=status;save();renderSkippedPhotos();}},
@@ -3005,7 +3020,7 @@ render();
 })();
 </script>
 <script src="photo-work.js?v=1"></script>
-<script src="remote.js?v=38"></script>
+<script src="remote.js?v=39"></script>
 </body>
 </html>
 
