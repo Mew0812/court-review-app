@@ -96,6 +96,23 @@
     const {assets,...result}=saved;
     return result;
   }
+  const batchJobs=owner=>owner?jobs.filter(j=>!j.discarded&&!j.skipRetry&&(j.reviewRoot||j.name)===owner.name):[];
+  const pendingJob=j=>!j.received&&(activePhases.includes(j.phase)||['uploading','complete'].includes(j.phase));
+  const wireAssets=j=>j.assets.slice(0,j.initialCount);
+  let driveFault=false,quotaFull=false,quotaAt=0,quotaRoot='';
+  async function checkCapacity(force=false){
+    if(!token||Date.now()>=expires)return;
+    if(!force&&quotaRoot===root&&Date.now()-quotaAt<60000)return;
+    const folder=root;
+    try{
+      const {storageQuota:q}=await json(api,'/about',{fields:'storageQuota(limit,usage)'},{});
+      if(root!==folder)return;
+      quotaFull=Number(q?.limit)>0&&Number(q.usage)>=Number(q.limit);
+      quotaAt=Date.now();quotaRoot=folder;
+    }catch{quotaFull=false}
+  }
+  const capacityMessage='Googleの保存容量が不足しています。端末のデータは消去せず、Googleの空き容量を確保してください。';
+
   const photoPositions = job => job.positions || job.assets.slice(0,job.initialCount).map((_,i)=>i+1);
   const nonce = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
   const hex = async buffer => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', buffer)),
@@ -103,101 +120,46 @@
   const show = text => { el('remoteState').textContent = text; };
   const showJob = (job,text) => { if (job === visibleJob()) show(text); };
   async function showPhotoProgress(job, status={}, files=[], updated) {
-    if(job!==visibleJob() || !el('remoteProgress'))return;
     const owner=reviewJob(job);
-    if(!owner?.assets)return;
-    const durable=await readResult(owner.name);
-    if(job!==visibleJob())return;
-    const payload=durable ? JSON.parse(durable.raw) : {};
-    const received=new Set((payload.photos || []).map(photo=>photo.photoNumber));
-    const manual=new Set((payload.photos || []).filter(photo=>photo.manualReview===true).map(photo=>photo.photoNumber));
-    const errors=new Set((payload.remoteSummary?.failed || []).map(photo=>photo.photoNumber));
-    const positions=photoPositions(job);
-    const returned=new Set(positions.filter((number,index)=>files.some(item=>
-      item.name===`part-${number}.json` && item.id===job.partIds?.[index])));
-    const photoStates=status.photoStates || job.photoStates || {};
-    const requestedRetry=new Set(owner.pcRetry?.submitted ? owner.pcRetry.photos.map(photo=>photo.photoNumber) : []);
-    const retryStates=owner.pcRetry?.states || {};
-    const retrying=new Set(job.reviewRoot && !job.received ? positions : []);
-    const done=Number.isInteger(status.done) ? status.done : 0;
-    const legacyActive=['transcribing','detecting'].includes(status.phase) ? positions[done] : undefined;
-    const stages={image:'画像読み込み',crop:'切り抜き・文字領域検出',initial_ocr:'項目検出・初回OCR',ocr:'高精度OCR',
-      json:'JSON生成・検証',return:'Driveへ返送'};
-    const time=seconds=>new Date(seconds*1000).toLocaleTimeString('ja-JP');
-    const counts={success:0,failed:0,processing:0,waiting:0};
-    const rows=owner.assets.concat(review.photoFiles().slice(owner.assets.length).map(file=>({name:file.name}))).map((asset,index)=>{
-      if(index>=owner.assets.length)return {p:index+1,asset,label:'未依頼'};
-      if(job.phase==='uploading'&&positions.includes(index+1))return {p:index+1,asset,label:job.uploadError?'送信再開待ち':'送信中'};
-      const p=index+1;
-      const photo=(requestedRetry.has(p) ? retryStates[p] : photoStates[p]) || {};
-      const state=photo.state;
-      let label;
-      if (manual.has(p) || photo.manualReview===true) {
-        manual.add(p);
-        label=received.has(p)?'手動確認が必要':job.partErrors?.[p]?'受信失敗':
-          state==='return_failed'?'返送失敗（手動確認）':'手動確認・iPhone受信待ち';
-      } else if (received.has(p)) {
-        counts.success++;
-        label=job.partErrors?.[p] ? '受信失敗（端末に保存済み・反映待ち）' : 'iPhone受信済み';
-      } else if ((requestedRetry.has(p) && state==='processing') || state==='retrying') {
-        counts.processing++;
-        label='再処理中';
-      } else if (state==='failed' || (errors.has(p) && !['success','returned','return_failed'].includes(state))) {
-        if (requestedRetry.has(p) && state!=='failed') {
-          counts.waiting++;
-          label='処理待ち（再処理依頼済み）';
-        } else if (retrying.has(p) && state!=='failed') {
-          counts.processing++;
-          label='再処理中';
-        } else {
-          counts.failed++;
-          label='処理失敗';
-        }
-      } else if (returned.has(p) || ['returned','return_failed','success','acknowledged'].includes(state)) {
-        counts.success++;
-        label=job.partErrors?.[p] ? '受信失敗' : returned.has(p) || ['returned','acknowledged'].includes(state) ?
-          'Drive返送済み・iPhone受信待ち' : state==='return_failed' ? '返送失敗' : 'PC処理成功・返送待ち';
-      } else if (state==='processing' || (!status.photoStates && p===legacyActive)) {
-        counts.processing++;
-        label='PCで処理中';
-      } else if (!status.photoStates && activePhases.includes(job.phase) && positions.slice(0,done).includes(p)) {
-        label='PC処理結果未確定';
-      } else {
-        counts.waiting++;
-        label='処理待ち';
-      }
-      const detail=state==='processing' || label==='再処理中' ?
-        [stages[photo.stage],photo.startedAt ? '開始 '+time(photo.startedAt) : ''].filter(Boolean).join('・') : '';
-      return {p,asset,label,detail};
+    if(!owner?.assets||owner!==reviewJob(visibleJob())||job.skipRetry)return;
+    if(files.length)job.available=photoPositions(job).filter((n,i)=>files.some(f=>f.id===job.partIds?.[i]&&f.name==='part-'+n+'.json'));
+    const saved=await readResult(owner.name);
+    if(owner!==reviewJob(visibleJob())||clearing)return;
+    const payload=saved?JSON.parse(saved.raw):{};
+    const received=new Set((payload.photos||[]).map(p=>p.photoNumber));
+    const manual=new Set((payload.photos||[]).filter(p=>p.manualReview).map(p=>p.photoNumber));
+    const errors=new Set((payload.remoteSummary?.failed||[]).map(p=>p.photoNumber));
+    const labels=['未送信','送信中','PC処理待ち','PC処理中','結果受信待ち','受信済み','処理失敗','通信エラー'];
+    const counts=labels.map(()=>0),byNumber=new Map();
+    let latest=0;
+    for(const j of batchJobs(owner).reverse()){
+      for(const p of photoPositions(j))byNumber.set(p,j);
+      latest=Math.max(latest,Date.parse(j.pcProgressAt)||0);
+    }
+    const entries=owner.assets.concat(review.photoFiles().slice(owner.assets.length).map(file=>({name:file.name})));
+    const rows=entries.map((asset,index)=>{
+      const p=index+1,j=byNumber.get(p);
+      const retry=owner.pcRetry?.submitted&&owner.pcRetry.photos.some(a=>a.photoNumber===p);
+      const state=(retry?owner.pcRetry.states:j?.photoStates)?.[p]?.state;
+      const k=received.has(p)?5:!j?0:
+        j.uploadError||j.partErrors?.[p]||(!j.received&&(driveFault||j.fetchError||quotaFull&&j.phase==='matching'))?7:
+        j.phase==='uploading'?1:retry?(state==='processing'?3:2):
+        state==='failed'||['error','cancelled'].includes(j.phase)||(errors.has(p)&&j.received)?6:
+        j.available?.includes(p)||j.phase==='complete'||['returned','return_failed','success','manual'].includes(state)?4:
+        ['processing','retrying'].includes(state)?3:2;
+      counts[k]++;
+      return {p,asset,label:labels[k]+(manual.has(p)?'（要確認）':''),detail:''};
     });
-    const progress=el('remoteProgress');
-    const summary=el('pcSummary');
+    const progress=el('remoteProgress'),summary=el('pcSummary');
     if(summary){
-      const total=Math.max(owner.assets.length,review.photoFiles().length),done=counts.success+counts.failed+manual.size;
       summary.hidden=false;
-      el('pcTotal').textContent=done+' / '+total+'枚';
-      el('nOk').textContent=counts.success;el('nCheck').textContent=manual.size;el('nBad').textContent=counts.failed;
-      el('connectionDetails').open=done<total&&!received.size&&!job.received;
+      el('pcTotal').textContent=(counts[5]+counts[6])+' / '+entries.length+'枚';
+      el('nOk').textContent=counts[5]-manual.size;el('nCheck').textContent=manual.size;el('nBad').textContent=counts[6];
     }
-    progress.textContent='送信 '+owner.assets.length+'枚 ／ PC処理成功 '+counts.success+
-      '枚 ／ PC処理失敗 '+counts.failed+'枚 ／ iPhone受信 '+received.size+
-      '枚 ／ PC処理中 '+counts.processing+'枚 ／ 処理待ち '+counts.waiting+'枚'+
-      (manual.size?' ／ 手動確認 '+manual.size+'枚':'');
-    const processing=rows.find(row=>row.label==='PCで処理中' || row.label==='再処理中');
-    if(processing)progress.textContent+=' ／ '+processing.p+'枚目 '+processing.label+
-      (processing.detail ? '（'+processing.detail+'）' : '');
-    updated ||= job.pcProgressAt;
-    if(owner.pcRetry?.updated && (!updated || Date.parse(owner.pcRetry.updated)>Date.parse(updated))){
-      updated=owner.pcRetry.updated;
-    }
-    if(updated){
-      const stamp=new Date(updated);
-      if(Number.isFinite(stamp.getTime())){
-        progress.textContent+=' ／ PC進捗更新 '+stamp.toLocaleTimeString('ja-JP');
-      }
-    }
-    progress.hidden=false;
-    el('remoteRefresh').hidden=false;
+    progress.textContent=labels.map((label,i)=>label+' '+counts[i]+'枚').join(' ／ ')+
+      (manual.size?' ／ 受信済みのうち要確認 '+manual.size+'枚':'')+
+      (latest?' ／ PC進捗更新 '+new Date(latest).toLocaleTimeString('ja-JP'):'');
+    progress.hidden=false;el('remoteRefresh').hidden=false;
     const details=el('remotePhotoProgress');
     if(details.dataset.job!==owner.name){details.open=false;details.dataset.job=owner.name;}
     details.hidden=false;
@@ -365,6 +327,8 @@
   }
   async function submitBatch(files){
     if(!await window.flushReview())throw Error('写真の保存を確認してください。');
+    await checkCapacity(true);
+    if(quotaFull)throw new RemoteError(capacityMessage);
     const owner=blockOwner();
     const interrupted=jobs.find(j=>owner&&(j.reviewRoot||j.name)===owner.name&&j.phase==='uploading'&&!j.skipRetry&&!j.discarded);
     if(interrupted){
@@ -375,7 +339,8 @@
       catch(e){interrupted.uploadError=true;await persist();throw e}
       return;
     }
-    if(!unrequested()||window.guideRemote().pending||owner?.pcRetry)return;
+    if(!unrequested())return;
+    if(owner?.pcRetry)throw new RemoteError('失敗写真の再処理の完了後に追加を依頼してください。');
     if(owner?.received&&!activeSource&&owner.outcome?.failed?.length===owner.assets.length){
       const saved=await readResult(owner.name);
       if(saved && !JSON.parse(saved.raw).photos.length && !review.snapshot().data.some(p=>p.cases.length)){
@@ -385,7 +350,7 @@
         await write('lastReview',owner.name);
       }
     }
-    if(owner&&(!owner.received||owner.name!==activeSource||owner.root!==root||owner.mode!=='ocr'))
+    if(owner&&((activeSource&&owner.name!==activeSource)||owner.root!==root||owner.mode!=='ocr'))
       throw Error('前の依頼の受信と接続先を確認してください。');
     const offset=owner?.assets?.length||0, names=new Set(), ids=[],batch=[];
     for(const [i,file] of files.entries()){
@@ -617,23 +582,22 @@
     job.root === root && job.inputKey === key && activePhases.includes(job.phase));
   window.guideRemote=()=>{
     const job=visibleJob(),owner=reviewJob(job);
-    const pending=!!owner?.pcRetry?.submitted||!!job&&!job.discarded&&(activePhases.includes(job.phase)||(job.phase==='complete'&&!job.received)||(job.phase==='uploading'&&busy));
+    const pending=!!owner?.pcRetry?.submitted||batchJobs(owner).some(pendingJob);
     return {connected:!!token&&Date.now()<expires&&navigator.onLine,
       locked:busy||receiving||clearing||restoring,combined:combinedPending,pending,
       received:!!owner?.received&&owner.name===activeSource,
-      resumeUpload:job?.phase==='uploading',count:unrequested(),unprocessed:!!unrequested()||job?.phase==="uploading",
+      quotaWarning:quotaFull&&quotaRoot===root?capacityMessage:'',hasBatch:!!owner,resumeUpload:job?.phase==='uploading',count:unrequested(),unprocessed:!!unrequested()||job?.phase==="uploading",
       failed:job?.phase==='error'||!!owner?.outcome?.failed?.length};
   };
   function updateSendButton() {
-    el('remoteSend').disabled = busy || receiving || window.guideRemote().pending || inputType === 'combined' || !photoOrder.length ||
+    el('remoteSend').disabled = busy || inputType === 'combined' || !photoOrder.length ||
       blocked || (!unrequested()&&currentJob()?.phase!=='uploading') || pendingInputs(inputKey(photoOrder, textOrder));
     el('photos').disabled = busy || receiving;
 
     const original = reviewJob(visibleJob());
     const retry = el('retryFailed');
     retry.hidden = !original?.outcome?.failed.length;
-    retry.disabled = busy || receiving || jobs.some(job => job.reviewRoot === original?.name &&
-      activePhases.includes(job.phase));
+    retry.disabled=busy||receiving||batchJobs(original).some(pendingJob)||!!original?.pcRetry?.submitted;
     el('clear').disabled = busy || receiving || clearing;
     window.refreshGuide?.();
   }
@@ -716,6 +680,10 @@
         404:'Google Driveで必要なファイルまたは専用フォルダが見つかりません。',
         429:'Google Driveの利用制限に達しました。少し待って再試行してください。'
       };
+      if(response.status===403){
+        const detail=await response.json().catch(()=>null);
+        if(detail?.error?.errors?.some(e=>e.reason==='storageQuotaExceeded'))messages[403]='Googleの保存容量が不足しています。容量確保後に再開してください。';
+      }
       const error = new RemoteError(
         (messages[response.status] || 'Google Driveのサーバーとの通信に失敗しました。') + '（HTTP ' + response.status + '）');
       error.status = response.status;
@@ -1005,7 +973,7 @@
     if (job.reviewRoot) return;
     const owner=reviewJob(job);
     const saved=owner && await readResult(owner.name);
-    if (!saved || saved.partial || !saved.sha256) return;
+    if (!saved || saved.partial || !saved.sha256 || batchJobs(owner).some(j=>j!==owner&&pendingJob(j))) return;
     const payload=JSON.parse(saved.raw);
     validate(payload,saved.assets);
     owner.outcome=outcome(payload);
@@ -1316,7 +1284,7 @@
     const owner=reviewJob(job);
     if (!owner || await discarded(owner)) return;
     if (activeSource!==owner.name) {
-      if (job !== visibleJob() || job.deferReview || document.body.classList.contains('reviewMode')) return;
+      if(owner!==reviewJob(visibleJob())||job.deferReview||document.body.classList.contains('reviewMode'))throw new ReviewDeferred('結果を端末に保存しました。準備画面で受信を再開します。');
       try { await useSaved(owner,saved); }
       catch(error) {
         if(!(error instanceof ReviewDeferred))throw error;
@@ -1659,6 +1627,34 @@
     await saveWork(true);
     startReview();
   }
+  // Keep wire responses immutable. Aggregate only the slots belonging to this request.
+  async function combineBatch(job,saved){
+    const owner=reviewJob(job);
+    if(owner!==blockOwner()||await discarded(job))throw Error('作業が切り替わりました。');
+    const current=await readResult(owner.name);
+    const payload=current?JSON.parse(current.raw):{version:1,photos:[]};
+    const photos=new Map(payload.photos.map(p=>[p.photoNumber,p]));
+    const failed=new Map((payload.remoteSummary?.failed||[]).map(p=>[p.photoNumber,p]));
+    const result=JSON.parse(saved.raw);
+    validate(result,wireAssets(job),photoPositions(job));
+    for(const p of result.photos){
+      const previous=photos.get(p.photoNumber);
+      if(previous&&await review.sourceId(previous)!==await review.sourceId(p))throw Error('保存済みの写真結果と一致しません。');
+      if(job.incremental)p.trainingJob=job.name;
+      photos.set(p.photoNumber,p);failed.delete(p.photoNumber);
+    }
+    for(const p of result.remoteSummary?.failed||[]){
+      if(photos.has(p.photoNumber))throw Error('受信済みの写真と失敗情報が競合しています。');
+      failed.set(p.photoNumber,p);
+    }
+    payload.photos=[...photos.values()].sort((a,b)=>a.photoNumber-b.photoNumber);
+    payload.remoteSummary={total:owner.assets.length,failed:[...failed.values()]};
+    const partial=photos.size+failed.size!==owner.assets.length||batchJobs(owner).some(j=>j!==job&&pendingJob(j));
+    if(!partial)validate(payload,owner.assets);
+    const combined={...saved,raw:JSON.stringify(payload),partial,assets:owner.assets,sha256:job===owner?saved.sha256:current?.sha256};
+    await write('result:'+owner.name,cachedResult(combined));
+    return combined;
+  }
   async function receive(job, status, files) {
     if(await discarded(job))return;
     if(job.incremental){
@@ -1668,7 +1664,13 @@
         return !key||!hash||hash!==parent.uploaded?.[key];
       }))throw Error('追加依頼と原本の対応を確認してください。');
     }
-    let saved = await readResult(job.name);
+    const batch=job.incremental||(!job.reviewRoot&&job.mode==='ocr');
+    const wire=wireAssets(job),numbers=photoPositions(job);
+    if(batch&&job.received){
+      if(job.finalHash&&job.finalHash!==status.sha256)throw new RemoteError('受信済みの結果が変更されています。');
+      return control(job,{attempt:job.attempt,ack:status.sha256});
+    }
+    let saved = batch?await read('wire:'+job.name):await readResult(job.name);
     if (!saved || saved.sha256 !== status.sha256) {
       showJob(job,'結果を受信中');
       const result = files.find(file => file.name === status.result);
@@ -1682,13 +1684,13 @@
       } catch {
         throw new RemoteError('受信した結合JSONの形式が不正です。');
       }
-      validate(payload, job.assets, job.positions);
+      validate(payload,wire,numbers);
       if(await discarded(job))return;
-      const previous=job.skipRetry ? null : saved?.partial ? saved : job.reviewRoot && await read('result:'+job.reviewRoot);
+      const previous=batch?await read('result:'+reviewJob(job).name):job.skipRetry ? null : saved?.partial ? saved : job.reviewRoot && await read('result:'+job.reviewRoot);
       if(previous){
         const current=new Map(payload.photos.map(photo=>[photo.photoNumber,photo]));
         for(const photo of JSON.parse(previous.raw).photos){
-          if(job.reviewRoot && !job.positions.includes(photo.photoNumber))continue;
+          if(!numbers.includes(photo.photoNumber))continue;
           const final=current.get(photo.photoNumber);
           if(!final || await review.sourceId(photo)!==await review.sourceId(final)){
             throw new RemoteError('写真ごとの結果と最終結果が一致しません。');
@@ -1696,7 +1698,7 @@
         }
       }
       saved = {raw, result:status.result, sha256:status.sha256, assets:job.assets};
-      await write('result:' + job.name, cachedResult(saved));
+      await write((batch?'wire:':'result:')+job.name,cachedResult(saved));
     }
     if(await discarded(job))return;
     if(job.skipRetry){
@@ -1715,21 +1717,23 @@
         recordJobError(job,'photo:'+photoNumber,reason);
       }
       const reviewTarget = reviewJob(job);
-      const combined = job.reviewRoot ? await mergeRetry(job, saved) : saved;
+      const combined=batch?await combineBatch(job,saved):job.reviewRoot?await mergeRetry(job,saved):saved;
       reviewTarget.outcome = outcome(JSON.parse(combined.raw));
       try {
+        if(batch&&reviewTarget!==blockOwner())throw new RemoteError('別の作業の結果を保留しました。');
         if ((reviewTarget.outcome.success || reviewTarget.outcome.manual) &&
-            (activeSource===reviewTarget.name || (!job.deferReview && job === visibleJob()))) {
-          await appendResult(job,combined,false);
+            (batch||activeSource===reviewTarget.name || (!job.deferReview && job === visibleJob()))) {
+          await appendResult(job,combined,batchJobs(reviewTarget).some(j=>j!==job&&pendingJob(j)));
         }
       } catch (error) {
-        job.deferReview = true;
+        if(!batch)job.deferReview = true;
         await persist();
         throw error;
       }
-      job.received = true;
+      if(batch&&activeSource===reviewTarget.name&&!await window.flushReview())throw Error('端末保存を確認できないため受領通知を保留しました。');
+      job.received=true;job.finalHash=status.sha256;
       delete job.partErrors;
-      await persist();
+      try{await persist()}catch(error){job.received=false;throw error}
     }
     try {
       await control(job, {attempt:job.attempt, ack:status.sha256});
@@ -1762,7 +1766,8 @@
     const job = currentJob();
     let connectionRead=false;
     try {
-      const children = await list(root);
+      const children = await list(root);driveFault=false;
+      if(batchJobs(reviewJob(job)).some(pendingJob))await checkCapacity();
       const heartbeat = children.find(file => file.name === 'heartbeat.json');
       const connection = heartbeat ? await (await media(heartbeat.id)).json() : {};
       connectionRead=true;
@@ -1777,11 +1782,18 @@
       const trainingState={root:trainingFolder,enabled:typeof connection.training==='boolean'?connection.training:null,
         protocol:connection.trainingProtocol};
       const pending = jobs.filter(item => item !== job && !item.discarded && item.root === root &&
-        (activePhases.includes(item.phase) || (item.phase === 'complete' &&
+        (pendingJob(item) || (item.phase === 'complete' &&
           children.some(file => file.id === item.ids?.[0]))));
       for (const item of [job,...pending]) {
         if (busy || clearing) break;
         if (item?.root === root && !item.discarded && item.phase !== 'uploading') await pollJob(item,children);
+      }
+      if(job&&!busy&&!clearing&&batchJobs(reviewJob(job)).some(pendingJob)){
+        await showPhotoProgress(job).catch(workError);
+        if(quotaFull)show(capacityMessage);
+        else if(batchJobs(reviewJob(job)).some(j=>j.fetchError||Object.keys(j.partErrors||{}).length))
+          show('一部の結果を再取得しています。ほかの写真の受信を続けます。');
+        else if(job.received)show('ほかの依頼の結果を待っています。');
       }
       if (job && !busy && !clearing) {
         receiving=true;
@@ -1798,6 +1810,7 @@
           }).then(()=>trainingStatus(trainingState)).catch(workError).finally(()=>{activeTraining=null;});
       }
     } catch(error) {
+      driveFault=true;if(visibleJob())await showPhotoProgress(visibleJob()).catch(workError);
       if(!connectionRead){if(pcInfo)pcInfo.ok=false;refreshInfo()}
       if(!connectionRead)el('remotePC').textContent='PC接続状況を取得できません';
       throw error;
@@ -1814,19 +1827,31 @@
         if ((job.received && reviewJob(job)?.outcome) || await restoreTerminal(job)) {
           showOutcome(job); await showPhotoProgress(job); return;
         }
-        showJob(job,'処理依頼の結果を取得できません。Driveに再接続して受信状況を更新してください。');
+        job.fetchError=true;showJob(job,'処理依頼の結果を取得できません。Driveに再接続して受信状況を更新してください。');
         return;
       }
-      const files = await list(folder.id);
+      const files = await list(folder.id);job.fetchError=false;
       if(job.discarded)return;
       const file = files.find(entry => entry.name === 'status.json');
       if (!file) {
+        if(!busy&&!job.received&&job.partIds?.length){
+          receiving=true;updateSendButton();
+          try{await receiveParts(job,files)}finally{receiving=false}
+        }
         if (job.received) showOutcome(job);
         else if (job.phase === 'queued') showJob(job,phases.queued);
         await showPhotoProgress(job).catch(workError);
         return;
       }
-      const status = await (await media(file.id)).json();
+      let status;
+      try{status=await (await media(file.id)).json()}
+      catch(error){
+        if(!busy&&!clearing&&!blocked&&job.partIds?.length){
+          receiving=true;updateSendButton();
+          try{await receiveParts(job,files)}finally{receiving=false}
+        }
+        throw error;
+      }
       if (status.attempt !== job.attempt || busy) return;
       if (job.received && status.phase!=='complete') {
         showOutcome(job);
@@ -1836,7 +1861,7 @@
       if (job.phase!==status.phase || (file.modifiedTime && file.modifiedTime!==job.pcProgressAt)) {
         job.phase = status.phase;
         job.pcProgressAt=file.modifiedTime || job.pcProgressAt;
-        job.photoStates=status.photoStates || job.photoStates;
+        job.photoStates=status.photoStates || {};
         await persist();
       }
       if (busy) return;
@@ -1854,32 +1879,44 @@
         receiving = true;
         updateSendButton();
         try {
-          await receive(job, status, files);
+          try{await receive(job,status,files)}
+          catch(error){
+            if(!job.received&&!blocked&&!clearing)await receiveParts(job,files);
+            throw error;
+          }
         } finally {
           receiving = false;
         }
       } else if (status.phase === 'error') {
         if(job.skipRetry && activeSource===job.reviewRoot)review.setRetryStatus(job.positions[0]-1,'再処理に失敗しました');
-        if(activeSource===reviewJob(job)?.name)review.setStreamPending(false);
+        if(activeSource===reviewJob(job)?.name)review.setStreamPending(batchJobs(reviewJob(job)).some(pendingJob));
         if (status.error) await logJobError(job,'pc',status.error);
         showFailure(job);
       }
       await showPhotoProgress(job,status,files,file.modifiedTime).catch(workError);
     } catch (error) {
+      job.fetchError=true;
+      await showPhotoProgress(job).catch(workError);
       await logJobError(job,'receive',error.message).catch(workError);
       if (job.received) showOutcome(job);
       else if(job===visibleJob())errorText(error,text=>show('結果の受信を再試行します。\n'+text));
     }
   }
   function errorText(error, showMessage = show) {
-    let message = '処理を続けられませんでした。写真とJSONの選択、通信状態を確認して再試行してください。';
+    let message='通信・保存状態を確認してください（'+(error?.name||'Error')+'）。';
     if (error instanceof RemoteError || /^[\u3000-\u9fff]/u.test(error?.message || '')) message = error.message;
     if (error?.name === 'QuotaExceededError') message = '端末の保存容量が不足しています。空き容量を確保して再試行してください。';
     if (error?.name === 'NotReadableError') message = '選択したファイルを読み取れません。選び直して再試行してください。';
     showMessage('エラー ／ ' + message);
   }
   const run = (action, onError = errorText) => async () => {
-    if (busy || receiving) return;
+    if(busy)return;
+    if(receiving){
+      if(action!==submit)return;
+      const batch=currentJob(),files=photoOrder;
+      await activePoll?.catch(()=>{});
+      if(busy||receiving||clearing||currentJob()!==batch||files!==photoOrder)return;
+    }
     busy = true;
     updateSendButton();
     try { await action(); } catch (error) { onError(error); }
@@ -2004,7 +2041,7 @@
         const indices=cached.manual?cached.indices:payload.photos.map(photo=>photo.photoNumber-1);
         await review.loadReviewJSON(new File([cached.raw],cached.result),indices,true);
         review.setPendingRemote(outcome(payload).failed.map(item=>item.photoNumber));
-        review.setStreamPending(Boolean(jobs.some(job=>(job.reviewRoot||job.name)===owner.name && activePhases.includes(job.phase))));
+        review.setStreamPending(batchJobs(owner).some(pendingJob));
       }
     } else if (saved) {
       await useSaved({name:lastReview}, saved);
@@ -2080,7 +2117,7 @@
       const [pending,transfers,known,previous]=await wait(Promise.all(['trainingPending','trainingTransfers','trainingKnown','discardedJobs'].map(read)),'端末データの読み込み');
       const clean=window.DocStudioPhotoWork.discardEntries(pending||{},transfers||{},known||{},names);
       const keys=new Set(['workspace','workspaceFiles','review:manual','preRecovery','recoveredPending']);
-      for(const name of names)for(const prefix of ['result:','parts:','review:'])keys.add(prefix+name);
+      for(const name of names)for(const prefix of ['result:','wire:','parts:','review:'])keys.add(prefix+name);
       const kept=jobs.filter(job=>!job.discarded&&!names.has(job.name));
       await writeMany([...Array.from(keys,key=>[key,undefined]),['jobs',kept],['lastReview',null],['currentRequest',null],
         ['discardedJobs',[...new Set([...(previous||[]),...names])]],['trainingPending',clean.pending],

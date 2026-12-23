@@ -2,7 +2,7 @@
 <!doctype html>
 <html lang="ja">
 <head>
-<meta name="docstudio-release" content="2026.12.23.1">
+<meta name="docstudio-release" content="2026.12.23.2">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DocStudio Review</title>
@@ -1039,7 +1039,7 @@ async function updateGuide(plan=reviewPlan()){
   $('addPhoto').disabled=$('photos').disabled;
   connect.disabled=!!remote.locked;
   $('addPhoto').textContent=photos.length?'写真を追加（'+photos.length+'枚）':'写真を追加';
-  $('remoteSend').textContent=waiting?'PCで処理中…':remote.resumeUpload?'送信を再開':'PCに処理を依頼'+(remote.count?'（'+remote.count+'枚）':'');
+  $('remoteSend').textContent=remote.resumeUpload?'送信を再開':remote.hasBatch&&remote.count?'追加'+remote.count+'枚をPCに依頼':waiting?'結果待ち':'PCに処理を依頼'+(remote.count?'（'+remote.count+'枚）':'');
   send.innerHTML='スプレッドシート<wbr>に送信';
   send.disabled=true;
   for(const [id,left,unit] of steps){
@@ -1062,6 +1062,7 @@ async function updateGuide(plan=reviewPlan()){
   }
   if(!next&&ready){
     if(remote.combined)next='startReview';
+    else if(remote.resumeUpload||remote.hasBatch&&remote.count)next=remote.connected?'remoteSend':'remoteConnect';
     else if(waiting){message=remote.connected?'結果が届くと確認できます。':'受信にはDriveの再接続が必要です。';if(!remote.connected)next='remoteConnect'}
     else if(!work||remote.unprocessed)next=!remote.connected?'remoteConnect':photos.length?'remoteSend':'addPhoto';
     else if(!send.disabled&&!plan.left&&!valid.counts.held&&!prior&&!failed)next='sendMain';
@@ -1077,6 +1078,10 @@ async function updateGuide(plan=reviewPlan()){
       warning=true;next='startReview';$('startReview').classList.remove('done');
       $('startReview').lastElementChild.textContent='要照合';
     }
+  }
+  if(remote.quotaWarning&&(waiting||remote.count||remote.resumeUpload)&&!prior){
+    message=remote.quotaWarning;warning=true;
+    if(next==='remoteSend')next=null;
   }
   if(sending)message='送信内容を確認中…';
   note.textContent=message;note.classList.toggle('warn',warning);
@@ -3020,7 +3025,7 @@ render();
 })();
 </script>
 <script src="photo-work.js?v=1"></script>
-<script src="remote.js?v=39"></script>
+<script src="remote.js?v=40"></script>
 </body>
 </html>
 
