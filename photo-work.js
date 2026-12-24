@@ -7,7 +7,7 @@
     for(const [i,row] of rows.entries()){
       const before=previous[i];
       const touched=columns.some((c,j)=>row.status[j]||row.values[j]!==String(before?.[c]??'')||
-        row.manualCrops?.[j]||moved[`${position}:${i}:${j}`]?.some(v=>v!==0));
+        row.frameChecks?.[j]?.length||row.manualCrops?.[j]||moved[`${position}:${i}:${j}`]?.some(v=>v!==0));
       if(!touched)continue;
       const key=docket(before?.E);
       const matches=next.map((item,index)=>({key:docket(item.E),index})).filter(item=>item.key===key);

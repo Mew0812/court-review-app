@@ -410,7 +410,7 @@
         stage='原本と作業情報';
         entries.push(['workspaceFiles',{files,texts:textOrder.slice(),type:inputType,pairs:structuredClone(confirmedPairs),combinedPending}]);
       }
-      if(change)stage='再チェック解除の保存・照合';
+      if(change)stage=change.frame?'切り抜き範囲の保存・照合':'再チェック解除の保存・照合';
       await writeMany(entries,change?snapshot:null);
       change?.commit(snapshot.review);
       if(changed){remembered=files;rememberedTexts=entries[1][1].texts;metaKey=meta}
@@ -1405,6 +1405,25 @@
         changed=true;
         continue;
       }
+      // A frame approval supplies no label and must not create a training pair.
+      if(detail.frameOnly){
+        const edit=detail.regionEdit;
+        const hash=job.uploaded?.[job.assets[detail.photo]?.key];
+        const row=photo.cases?.[detail.row];
+        const base=row?.crops?.[detail.field]??null;
+        if(!row||!edit?.changed||edit.reset||!edit.accepted||edit.training!==false||
+           !Number.isSafeInteger(edit.at)||!Array.isArray(edit.after)||!Array.isArray(edit.before)||
+           JSON.stringify(edit.before)===JSON.stringify(edit.after)||
+           JSON.stringify(base)!==JSON.stringify(detail.crop)||!/^[a-f0-9]{64}$/.test(hash||''))continue;
+        const key=[photo.trainingToken,detail.row,detail.field,'region',edit.at].join(':');
+        if(known[key])continue;
+        const item={action:'region-only',originalSHA256:hash,row:detail.row,field:detail.field,
+                    crop:base,previewCrop:edit.after,observedAt:edit.at};
+        records[key]={root:job.root,token:photo.trainingToken,jobName:job.name,item};
+        known[key]=edit.at;
+        changed=true;
+        continue;
+      }
       const base=photo.cases[detail.row]?.crops?.[detail.field] ?? null;
       const confirmed=detail.status===1 && !detail.issue && base &&
         JSON.stringify(base)===JSON.stringify(detail.crop) && detail.text.trim();
@@ -1430,7 +1449,7 @@
 
   function queueReviewSnapshot(snapshot) {
     const source=activeSource;
-    const items=(snapshot || review.trainingReview()).filter(item=>item.status!==0);
+    const items=(snapshot || review.trainingReview()).filter(item=>item.status!==0||item.regionEdit);
     return trainingUpdate(()=>queueReview(items,source));
   }
 
@@ -1555,6 +1574,7 @@
         if (!records.length) return;
         const first=records[0][1], token=first.token;
         const entries=records.filter(([,record])=>record.token===token &&
+          (record.item.action==='region-only')===(first.item.action==='region-only') &&
           (record.item.action==='panel-selection')===(first.item.action==='panel-selection')).slice(0,100);
         batch={root:folder,entries,body:JSON.stringify({version:2,token,fields:entries.map(([,r])=>r.item)})};
         hash=await hex(new TextEncoder().encode(batch.body));
@@ -2218,10 +2238,10 @@
         if((c.removedAt||n.removedAt)&&!eq(c,n))conflicts++;
         requireBackup(!!c.addedManually===!!n.addedManually&&eq(c.reviewContext,n.reviewContext)&&(!c.addedManually||eq(c,n)),'手動行または事件の対応が不明です');
         for(let j=0;j<5;j++){
-          const edited=c.status[j]||c.manualCrops?.[j]||c.reviewTimes?.[j]||c.originalChecks?.[j]!=null;
+          const edited=c.frameChecks?.[j]?.length||c.status[j]||c.manualCrops?.[j]||c.reviewTimes?.[j]||c.originalChecks?.[j]!=null;
           const oldText=b.ocr?.find(x=>x.number===i+1)?.rows[k]?.[j];
           if(((edited||c.values[j]!==oldText)&&c.values[j]!==n.values[j])||
-            (edited&&(c.status[j]!==n.status[j]||!eq(c.manualCrops?.[j]??null,n.manualCrops?.[j]??null))))conflicts++;
+            (edited&&(!eq(c.frameChecks?.[j]??null,n.frameChecks?.[j]??null)||c.status[j]!==n.status[j]||!eq(c.manualCrops?.[j]??null,n.manualCrops?.[j]??null))))conflicts++;
         }
       }
     }
