@@ -2,7 +2,7 @@
 <!doctype html>
 <html lang="ja">
 <head>
-<meta name="docstudio-release" content="2026.12.26.1">
+<meta name="docstudio-release" content="2026.12.27.1">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DocStudio Review</title>
@@ -418,8 +418,87 @@ body.reviewMode #workspace .singleCard .reviewTools{flex:none;gap:8px}
 body.reviewMode #workspace .singleCard .reviewTools button{min-height:44px;margin:0}
 body.reviewMode #workspace .singleCard .reviewTools #toggleReviewContext{flex:1.5;line-height:1.25;padding-inline:3px}
 @media(max-height:620px){body.reviewMode #workspace .singleCard .singleActions button{min-height:48px}}
+/* Shared review controls */
+:root{--edge:14px;--space:8px;--curve:12px;--ink:#142e42;--soft:#eaf0f4;--go:#006f67;--top:calc(60px + env(safe-area-inset-top));--foot:calc(12px + env(safe-area-inset-bottom));--tap:48px;--major:56px}
+body:has(#photoPage:not([hidden])),body.reviewMode{background:white}
+
+body.reviewMode #workspace .singleCard .taskPair,
+#editor #frameActions.taskPair,#editor #frameTools.taskPair,
+#photoPage #manualReviewTools.taskPair:not([hidden]){
+ display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--space);margin:0;flex:none;align-items:stretch}
+body :is(#photoPage,#editor,#workspace) .taskPair>button,
+body.reviewMode #workspace .singleCard .taskPair>button,
+#editor :is(#frameTools,#frameActions).taskPair>button,
+body .taskHead:is(#reviewTop,div)>button{
+ margin:0;padding:4px;min-width:0;width:100%;min-height:var(--tap);border:0;border-radius:var(--curve);
+ font-family:inherit;font-size:15px;font-weight:700;line-height:1.2;white-space:nowrap;background:var(--soft);color:var(--ink)}
+body :is(#photoPage,#editor,#workspace) .taskPair>button[hidden]{display:none}
+body.reviewMode #workspace .singleCard .singleActions>button,#editor #frameActions.taskPair>button,#photoPage #manualComplete{min-height:var(--major);font-size:18px}
+body.reviewMode #workspace .singleCard .singleActions>button{font-size:20px}
+body.reviewMode #workspace .singleCard #markOk,#editor #frameActions.taskPair #saveEdit,#photoPage #manualComplete,#photoPage #manualGo,#photoPage #manualUsePanel{background:var(--go);color:white}
+body.reviewMode #workspace .singleCard #markAgain,body.reviewMode #reviewTop #skipCurrentPhoto{background:#fff1d9;color:#914900}
+body.reviewMode #workspace .singleCard:has(#singleText){padding:calc(var(--top) + 6px) var(--edge) var(--foot);gap:6px}
+body.reviewMode #workspace .singleCard .taskPair+.taskPair{margin-top:2px}
+.reviewTools #cropLaunch:only-child{grid-column:1/-1}
+body.reviewMode #reviewTop.taskHead,#editor .taskHead,#photoPage .taskHead{
+ display:flex;align-items:center;justify-content:space-between;box-sizing:border-box;gap:var(--space);background:white;
+ height:var(--top);flex:none;padding:calc(8px + env(safe-area-inset-top)) var(--edge) 7px;
+ border-bottom:1px solid #dbe4eb;color:var(--ink);font-size:17px;font-weight:700}
+body.reviewMode #reviewTop.taskHead button,#editor .taskHead #cancelEdit,#photoPage .taskHead #leavePhoto{
+ width:56px;flex:none;min-height:44px;height:44px;font-size:14px;padding:0 6px}
+body.reviewMode #reviewTop.taskHead #skipCurrentPhoto,#editor:has(#prevCrop[hidden]) #cancelEdit{width:auto;padding-inline:10px}
+#editor[open],body main#photoPage:not([hidden]){padding:0 var(--edge) var(--foot);gap:var(--space);color:var(--ink);background:white}
+#editor .taskHead,#photoPage .taskHead{position:sticky;top:0;z-index:3;margin-inline:calc(-1 * var(--edge))}
+#editor #frameTitle{display:block;font-size:17px;line-height:1.2}
+#editor #frameTitle span{display:block;color:var(--go);font-size:13px}
+#editor #frameActions #saveEdit{grid-column:1;grid-row:1}
+#editor #frameActions #prevCrop{grid-column:2;grid-row:1}
+#editor #frameActions:has(#prevCrop[hidden]) #saveEdit{grid-column:1/-1}
+#editor #frameTools.taskPair:has(#resetCrop:not([hidden])){grid-template-columns:repeat(3,minmax(0,1fr))}
+#photoPage .card{padding:0;margin:0;border:none;box-shadow:none;background:white;border-radius:0;min-width:0}
+body main#photoPage:not([hidden]){display:flex;flex-direction:column;min-height:100dvh;padding-bottom:0}
+#photoPage #manualReviewPhoto,#photoPage #actual{max-width:100%;min-height:44px;font-size:16px;background:white;color:var(--ink);border:1px solid #bdcdd5;border-radius:10px;padding:6px}
+#manualReviewPhoto{width:100%}
+#photoPage #photoHeading{font-size:16px;margin:10px 0}
+#photoHeading span{color:var(--go)}
+#photoPage #paper{background:white;max-height:39dvh}
+#photoPage #actual{margin:8px 0 8px 6px}
+#photoPage #rowList{max-height:none;overflow:visible}
+#rowList .caseLine{gap:14px;border-top:1px solid #dbe4eb;padding:4px 0}
+#rowList .rowLink{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px;border:none;white-space:pre-line;text-wrap:balance;line-height:1.45;min-height:48px;padding:7px 0}
+#rowList .removeCase{min-height:44px;min-width:48px;border-radius:var(--curve)}
+#photoPage #manualReviewTools.taskPair:not([hidden]){position:sticky;bottom:0;margin-top:auto;background:white;padding:8px 0 var(--foot)}
+#manualReviewTools>:is(p,div,#undoPanel){grid-column:1/-1}
+#manualReviewTools #manualReason:empty{display:none}
+#manualOriginal,#previousRow{order:3}
+#previousRow{grid-column:2}
+#manualReviewTools #manualAdd{order:1}
+#manualReviewTools #manualComplete{order:2}
+#manualReviewTools #manualGo{order:0;grid-column:1/-1}
+#manualReviewTools:has(#manualComplete[hidden]) #manualAdd{grid-column:1/-1}
+@media(max-width:355px){
+ #editor #frameTools.taskPair>button,body.reviewMode #reviewTop.taskHead #skipCurrentPhoto{font-size:13px;padding-inline:3px}
+ #editor #frameActions.taskPair #saveEdit{font-size:16px}
+ #photoPage #photoHeading{font-size:14px}
+}
+@media(max-height:620px){:root{--tap:44px;--major:48px}}
+body:has(#photoPage:not([hidden])) #toast,body.reviewMode #toast{bottom:auto;top:calc(var(--top) + 4px);pointer-events:none}
+#photoPage #manualReviewTools:has(#manualPanelTools:not([hidden])){position:static}
+#photoPage #manualReviewTools #manualPanelTools{min-width:0;max-width:100%}
+#photoPage #manualPanel{max-width:100%}
+#photoPage #undoPanel{white-space:normal;overflow-wrap:anywhere}
+#photoPage #manualReviewTools #manualAdd{min-height:var(--major)}
+#photoPage #manualReviewTools:not([hidden]){box-shadow:0 -1px 0 #e3eaee}
+#photoPage #manualReviewTools #previousRow:disabled{opacity:.45}
+
 </style>
-</head>
+<style>
+#cropLabel{position:relative;overflow:visible}
+#vBar{overflow:hidden;display:flex;justify-content:center;position:absolute;left:0;right:0;bottom:calc(100% + 4px);gap:6px;visibility:hidden}
+#vBar button.secondary{font-size:18px;font-weight:600;white-space:nowrap;min-height:44px;height:44px;flex:0 0 auto;margin:0;padding:0 10px;color:#20384c;background:#edf2f6;border:none;border-radius:12px;width:auto}
+#variantSettings div{display:flex;align-items:center;gap:10px;justify-content:space-between;padding:4px}
+#variantSettings input{width:3.5em;font-size:18px}#variantSettings input[type=checkbox]{width:22px;height:22px}
+</style></head>
 <body>
 <header class="hidden">
 <h1>DocStudio Review</h1>
@@ -560,7 +639,9 @@ body.reviewMode #workspace .singleCard .reviewTools #toggleReviewContext{flex:1.
     <p id="imageCoverageDiagnostic" class="muted"></p>
     <p id="imageDiagnosticStatus" role="status"></p>
   </details>
-  <details id="appInfo" class="card settingsCard">
+  <details class="card settingsCard" id="variantSettings"><summary>異体字の切替</summary><div id="vList"></div>
+ <div><input id="vFrom" aria-label="変更前" maxlength="2"> → <input id="vTo" aria-label="変更後" maxlength="2"><button class="secondary" type="button" id="vAdd">追加</button></div><small id="vError"></small></details>
+ <details id="appInfo" class="card settingsCard">
     <summary>アプリ情報・診断</summary>
     <h2>アプリ情報</h2><dl id="connectionInfo"></dl>
     <h2>作業状況</h2><dl id="workInfo"></dl>
@@ -568,12 +649,12 @@ body.reviewMode #workspace .singleCard .reviewTools #toggleReviewContext{flex:1.
   <p id="releaseLine" class="muted">iPhone版 <span id="appRelease"></span></p>
 </main>
 
-<main id="photoPage" hidden><div class="pageHead"><button id="leavePhoto" class="secondary">終了</button><button class="secondary" id="previousRow">前に戻る</button><strong>事件数・事件行の確認</strong></div>
+<main id="photoPage" hidden><div class="taskHead"><strong>事件数・事件行の確認</strong><button id="leavePhoto" class="secondary">終了</button></div>
 <section class="card"><select id="manualReviewPhoto" aria-label="写真を選択"></select><h2 id="photoHeading"></h2><div id="paperBox"><img id="paper" alt="原本"></div><p id="photoHint"></p><label>実際の事件数 <input type="number" inputmode="numeric" min="0" max="10000" id="actual" style="width:6em"></label>
 <label id="pcOption" hidden><input type="checkbox" id="pcAdd">不足分はPCで直接入力</label><div id="rowList"></div><details id="removedRows" hidden><summary id="removedCount"></summary><div id="undoRows"></div></details></section>
-<section class="card toolbar" id="manualReviewTools" hidden>
+<section class="card toolbar taskPair" id="manualReviewTools" hidden>
     <p id="manualReason" role="status" style="width:100%;margin:0"></p>
-    <button id="manualOriginal" type="button" class="secondary">原本を確認</button>
+    <button id="manualOriginal" type="button" class="secondary">原本確認</button><button class="secondary" id="previousRow">前に戻る</button>
     <button class="secondary" id="manualGo" type="button">項目を確認</button>
     <button class="secondary" id="manualAdd" type="button">事件行を追加</button>
 <button id="manualComplete" type="button">確認済み</button>
@@ -597,10 +678,10 @@ body.reviewMode #workspace .singleCard .reviewTools #toggleReviewContext{flex:1.
 <form method="dialog"><button value="cancel" class="secondary" autofocus>確認作業に戻る</button><button value="approve" id="approveSend">このまま送信する</button></form></dialog>
 <dialog id="rowEdit"><h2>事件行の修正</h2><div id="rowInputs"></div><div class="pair"><button id="cancelRow" class="secondary">キャンセル</button><button id="saveRow">保存</button></div></dialog>
 <dialog id="editor" aria-labelledby="frameTitle">
-<h2 id="frameTitle"></h2><strong id="editHeading"></strong>
+<div class="taskHead"><h2 id="frameTitle"></h2><button id="cancelEdit" class="secondary">終了</button></div><strong id="editHeading"></strong>
 <canvas id="frameCanvas"></canvas>
-<div class="toolbar" id="frameTools"><button class="secondary" id="fitAll">全体</button><button class="secondary" id="fitCrop">枠を表示</button><button class="secondary" id="resetCrop">自動枠に戻す</button></div>
-<div class="pair" id="frameActions"><button id="prevCrop" class="secondary">前に戻る</button><button id="cancelEdit" class="secondary">終了</button><button id="saveEdit">この範囲でOK</button></div></dialog>
+<div class="toolbar taskPair" id="frameTools"><button class="secondary" id="fitAll">全体</button><button class="secondary" id="fitCrop">枠を表示</button><button class="secondary" id="resetCrop">自動枠に戻す</button></div>
+<div class="pair taskPair" id="frameActions"><button id="prevCrop" class="secondary">前に戻る</button><button id="saveEdit">この範囲でOK</button></div></dialog>
 <input type="file" id="backupFile" hidden accept=".json,application/json"><div id="saveNotice" role="alert" hidden><strong>保存を確認できません</strong><p id="workSaveError"></p><p id="safeCount"></p><button id="saveRetry">保存を再試行</button><button id="saveEmergency" class="secondary">緊急退避</button><button class="secondary" id="checkEmergency">ファイルを照合</button><p id="emergencyInfo"></p></div>
 <input hidden multiple type="file" accept="image/*" id="batchInput"><div hidden id="recoverySummary" role="status" onclick="this.hidden=true"></div>
 <div id="toast" role="status"></div>
@@ -610,7 +691,7 @@ body.reviewMode #workspace .singleCard .reviewTools #toggleReviewContext{flex:1.
   <form method="dialog" class="pair"><button class="secondary" value="cancel" autofocus>キャンセル</button><button value="approve">確認済みにする</button></form>
 </dialog>
 <dialog id="skipDialog" aria-labelledby="skipQuestion"><p id="skipQuestion">この写真をスキップしますか？</p><form method="dialog" class="pair"><button class="secondary" value="cancel" autofocus>キャンセル</button><button value="skip">スキップする</button></form></dialog>
-<div id="reviewTop" aria-live="polite"><span id="reviewLocation"><span id="reviewPhoto"></span><span id="reviewRemaining"></span></span><button id="skipCurrentPhoto" hidden>写真をスキップ</button><button id="exitReview">終了</button></div>
+<div id="reviewTop" class="taskHead" aria-live="polite"><span id="reviewLocation"><span id="reviewPhoto"></span><span id="reviewRemaining"></span></span><button id="skipCurrentPhoto" hidden>写真をスキップ</button><button id="exitReview">終了</button></div>
 
 <script src="./photo-recovery.js?v=2"></script>
 <script>
@@ -751,6 +832,99 @@ function ensurePhoto(n){
     data[n].cases=[];
   }
 }
+const variantKey='docstudio.variant38',defaultPairs=[['崎','﨑',true],['富','冨',true]];
+const han38=s=>typeof s==='string'&&/^\p{Script=Han}$/u.test(s);
+let pairs38=defaultPairs;
+try{let a=JSON.parse(localStorage.getItem(variantKey));if(Array.isArray(a)&&a.every(v=>Array.isArray(v)&&han38(v[0])&&han38(v[1])))pairs38=a}catch{}
+function settings38(){
+ const list=$('vList');list.replaceChildren();
+ function store(next){try{localStorage.setItem(variantKey,JSON.stringify(next));pairs38=next;settings38()}catch{$('vError').textContent='設定を保存できませんでした'}}
+ pairs38.forEach(([a,b,on],i)=>{
+  let row=document.createElement('div'),label=document.createElement('label'),check=document.createElement('input'),del=document.createElement('button');
+  check.type='checkbox';check.checked=on;check.onchange=()=>store(pairs38.map((v,k)=>k===i?[a,b,check.checked]:v));
+  label.append(check,' '+a+' → '+b);del.type='button';del.textContent='削除';del.className='secondary';del.onclick=()=>store(pairs38.filter((_,k)=>k!==i));
+  row.append(label,del);list.append(row)
+ });
+ $('vAdd').onclick=()=>{
+  let a=$('vFrom').value.trim(),b=$('vTo').value.trim();$('vError').textContent='';
+  if(!han38(a)||!han38(b)||a===b||pairs38.some(v=>v[0]===a&&v[1]===b)){$('vError').textContent='異なる漢字を1文字ずつ指定してください（登録済みの組は除く）';return}
+  store([...pairs38,[a,b,true]]);$('vFrom').value=$('vTo').value=''
+ }
+}
+settings38();
+function count38(s,t){
+  if(s===t)return 0;
+  let a=Array.from(s),b=Array.from(t);
+  if(a.length*b.length>250000)return null;
+  let prev=Array.from({length:b.length+1},(_,i)=>i);
+  for(let i=0;i<a.length;i++){
+   let next=[i+1];
+   for(let k=0;k<b.length;k++)next.push(Math.min(prev[k+1]+1,next[k]+1,prev[k]+(a[i]===b[k]?0:1)));
+   prev=next
+  }
+  return prev[b.length]
+}
+function changes38(c,j){
+ const history=c.textEdits?.[j]||[],value=c.values[j],original=history[0]?.before??value;
+ let active=new Map(),steps=[],last=original,typed=false;
+ function add(e){
+  if(e.before!==last)active.clear();
+  let a=Array.from(e.before),b=Array.from(e.after),p=e.index;
+  if(e.method==='variant38'&&Number.isInteger(p)&&a.length===b.length&&han38(a[p])&&han38(b[p])&&a.every((v,i)=>i===p||v===b[i])){
+   const from=active.get(p)||a[p];steps.push({index:p,from:a[p],to:b[p],at:e.at});
+   if(from===b[p])active.delete(p);else active.set(p,from)
+  }else{
+   typed=true;let l=0,r=0;
+   while(l<a.length&&a[l]===b[l])l++;
+   while(r<Math.min(a.length,b.length)-l&&a[a.length-1-r]===b[b.length-1-r])r++;
+   let next=new Map();for(let [i,x] of active){if(i<l)next.set(i,x);else if(i>=a.length-r)next.set(i+b.length-a.length,x)}active=next
+  }
+  last=e.after
+ }
+ for(let e of history)add(e);
+ if(last!==value)add({before:last,after:value});
+ let v=Array.from(value),applied=[];
+ for(let [index,from] of active){applied.push({index,from,to:v[index]});v[index]=from}
+ const raw=v.join(''),spaces=raw!==original&&raw.replace(/\s/gu,'')===original.replace(/\s/gu,'');
+ const ordinary=raw!==original&&!spaces;
+ const cropChanged=!!c.frameChecks?.[j]?.some(x=>x.measured38&&x.changed);
+ return {original,final:value,steps,applied,ordinary,spaces,cropChanged,unchanged:!cropChanged&&original===value,
+ manualErrors:ordinary?count38(original.replace(/\s/gu,''),raw.replace(/\s/gu,'')):0,strict:value===original,business:raw===original,withoutButtons:raw,keyboardSaved:!!applied.length&&!typed,automaticTraining:false}
+}
+window.variant38=changes38;
+function mount38(c,j,field,valid,busy,tap){
+ let label=$('cropLabel'),bar=document.createElement('div');bar.id='vBar';label.append(bar);
+ function layout(){
+  if(!valid()){observer.disconnect();return}
+  const parent=label.closest('.singleCard'),space=label.getBoundingClientRect().top-Math.max(parent.getBoundingClientRect().top,0);
+  bar.style.visibility=space>=50&&bar.scrollWidth<=label.clientWidth+1?'visible':'hidden';
+ }
+ let observer=new ResizeObserver(layout);observer.observe(label.closest('.singleCard'));observer.observe(bar);
+ if($('singleCrop'))observer.observe($('singleCrop'));
+ function update(){
+  if(!valid()||busy())return;
+  bar.replaceChildren();let value=field.value,letters=Array.from(value),active=changes38(c,j).applied;
+  letters.forEach((from,index)=>{
+   const undo=active.find(v=>v.index===index&&v.to===from);
+   let targets=undo?[undo.from]:pairs38.filter(v=>v[2]&&v[0]===from).map(v=>v[1]);
+   for(const to of targets){
+    let b=document.createElement('button');b.type='button';b.className='secondary';
+    b.textContent=(letters.filter(x=>x===from).length>1?(index+1)+'字目 ':'')+from+' → '+to;
+    b.onpointerdown=e=>{if(busy())e.preventDefault()};
+    b.onclick=()=>{
+     if(!valid()||busy()||value!==field.value||window.reviewSaving)return;
+     let a=letters.slice();a[index]=to;tap(a.join(''),index);update()
+    };
+    bar.append(b)
+   }
+  });layout()
+ }
+ field.addEventListener('input',e=>{if(!e.isComposing)update()});
+ field.addEventListener('compositionend',()=>queueMicrotask(update));update();
+ return ()=>observer.disconnect()
+}
+
+
 function newCase(values=[]){
   return {
     values:cols.map((_,i)=>String(values[i]??'')),
@@ -995,7 +1169,7 @@ function openManual(pi){
   document.body.classList.remove('reviewMode');
   $('mainView').hidden=true;$('photoPage').hidden=false;
   renderManualTools();$('manualReviewPhoto').value=String(pi);renderManualPanels();
-  $('previousRow').hidden=!rowHistory.length;
+  $('previousRow').disabled=!rowHistory.length;
   const actual=$('actual'),pc=$('pcAdd');
   actual.value=p.pcFill?p.actualCount:fillRows(p);pc.checked=!!p.pcFill;
   actual.oninput=()=>{
@@ -1007,6 +1181,8 @@ function openManual(pi){
   actual.oninput();
   $('photoHeading').textContent=(pi+1)+' / '+photos.length+'枚　残り'+rowQueue().length+'枚 ／ '+liveRows(p).length+'事件';
   if(p.layoutCandidates?.length&&!p.selectedPanel)$('photoHeading').textContent=(pi+1)+' / '+photos.length+'枚　残り'+rowQueue().length+'枚 ／ 帳票選択中';
+  const heading=$('photoHeading'),parts=heading.textContent.split(/(残り\d+枚)/);
+  if(parts.length===3){const left=document.createElement('span');left.textContent=parts[1];heading.replaceChildren(parts[0],left,parts[2])}
   const active=[],removed=[];
   p.cases.forEach((c,i)=>{
     const title=[c.values[2],c.values[1]].filter(Boolean).join('　')||'（番号・事件名なし）';
@@ -1017,7 +1193,10 @@ function openManual(pi){
     }
     const line=document.createElement('div'),row=document.createElement('button'),remove=document.createElement('button');
     line.className='caseLine';row.className='rowLink';
-    row.textContent=(active.length+1)+'　'+title+(c.addedManually?'（手動追加）':'');
+    const number=document.createElement('span'),info=document.createElement('span');
+    number.textContent=active.length+1;
+    info.textContent=([c.values[2],c.values[1]].filter(Boolean).join('\n')||title)+(c.addedManually?'（手動追加）':'');
+    row.append(number,info);
     row.onclick=()=>editRow(pi,i);
     remove.className='removeCase';remove.textContent='削除';
     remove.onclick=()=>changeRow(pi,i,false);
@@ -1207,7 +1386,7 @@ async function commitCrop(item,rect,before,batch,changed,reset){
   const after=reset?null:rect.slice();
   if(changed)(next.manualCrops??=[])[j]=after;
   const log=(next.frameChecks??={})[j]??=[];
-  log.push({at:Date.now(),accepted:!reset,changed,before:before.slice(),after:rect.slice(),
+  log.push({measured38:true,at:Date.now(),accepted:!reset,changed,before:before.slice(),after:rect.slice(),
     previousManual:c.manualCrops?.[j]||null,reset,training:false});
   if(!await commitBatch(dlg,{
     frame:true,
@@ -1262,7 +1441,7 @@ async function changeRow(pi,ci,undo){
   save();render();openManual(pi);
 }
 function rowReason(p){
-  if(!rowPending(p))return '行を押すと修正できます。削除はこの端末の作業に反映されます。';
+  if(!rowPending(p))return '';
   if(p.layoutCandidates?.length&&!p.selectedPanel)return '原本と照合し、対象の帳票候補を選択してください。';
   if(!liveRows(p).length)return '登録する事件行がありません。原本と照合してください。';
   if(p.extraAnchor)return '時刻の横に未割当の事件番号があります。原本と事件数を確認してください。';
@@ -1641,7 +1820,7 @@ function emitField(item,status){
     const canvas=$('singleCrop');
     const adjusted=c.manualCrops?.[j]||box;
     document.dispatchEvent(new CustomEvent('courtcut-review-field',{detail:{
-      photo:pi,row:ci,field:col,source:sources[pi],numberOverride:j===2&&manualNumber(c),text:c.values[j],crop:box,frameOnly:!!c.frameChecks?.[j]?.length,
+      variantUsed:!!c.textEdits?.[j]?.some(e=>e.method==="variant38"),photo:pi,row:ci,field:col,source:sources[pi],numberOverride:j===2&&manualNumber(c),text:c.values[j],crop:box,frameOnly:!!c.frameChecks?.[j]?.length,
       observedAt:status!==0 ? c.reviewTimes?.[j] || Date.now() : Date.now(),
       status, skipped:Boolean(skipType(c,j)),previewCrop:adjustedTrainingCrop(adjusted,offset,Boolean(exactReviewCrop(c,col)||c.manualCrops?.[j]))||c.manualCrops?.[j],
       issue:c.manualCrops?.[j]||(offset||[]).some(value=>value!==0)?'crop_moved':!box?'no_region':
@@ -1767,6 +1946,115 @@ function displayHint(row,col,j) {
   if(a+u/2<x||a+u/2>x+w||b+v/2<y||b+v/2>y+h)return null;
   return hint.box;
 }
+// Display-only. No OCR text or stored geometry is mutated.
+function range35(img,b,field,boxes,row){
+ const W=img.naturalWidth,H=img.naturalHeight,{x,y,w,h}=b,end=x+w;
+ if(!row||w<8||h<6||w>=W*.96)return ()=>b;
+ let lo=Math.max(0,row[0]*W),hi=Math.min(W,(row[0]+row[2])*W);
+ if(x<lo-1||end>hi+1)return ()=>b;
+ for(const [k,r] of Object.entries(boxes)){
+  if(!r||k===field)continue;
+  const [a,t,u,v]=r;
+  if(Math.min(t*H+v*H,y+h)-Math.max(t*H,y)<.15*Math.min(h,v*H))continue;
+  if(a*W>=end-1)hi=Math.min(hi,a*W);
+  else if((a+u)*W<=x+1)lo=Math.max(lo,(a+u)*W);
+  else if(a*W>x&&a*W<=end)hi=end;
+  else if((a+u)*W>x&&(a+u)*W<end)lo=x;
+ }
+ const l=Math.floor(Math.max(0,x-h)),r=Math.ceil(Math.min(W,end+3*h)),s=Math.min(1,1400/(r-l),270/h);
+ const cv=document.createElement('canvas'),cw=cv.width=Math.ceil((r-l)*s),ch=cv.height=Math.ceil(h*s);
+ const ctx=cv.getContext('2d',{willReadFrequently:true});
+ ctx.drawImage(img,l,y,r-l,h,0,0,cw,ch);
+ const pixels=ctx.getImageData(0,0,cw,ch).data;cv.width=cv.height=0;
+ const gray=new Uint8Array(cw*ch),hist=new Uint32Array(256);
+ for(let i=0;i<gray.length;i++)hist[gray[i]=(pixels[i*4]+2*pixels[i*4+1]+pixels[i*4+2])>>2]++;
+ function quant(p){let n=gray.length*p;for(let i=0;i<256;i++)if((n-=hist[i])<=0)return i;return 255}
+ const light=quant(.8),dark=quant(.045),th=light-Math.max(24,(light-dark)*.43);
+ const X=Math.round((x-l)*s),R=Math.round((end-l)*s),cols=new Uint16Array(cw),ys=[];
+ for(let j=0;j<ch;j++){
+  let n=0;for(let i=X;i<R;i++)n+=gray[j*cw+i]<th;
+  if(n>.72*(R-X))continue;
+  ys[j]=n>.018*(R-X);
+  for(let i=0;i<cw;i++)cols[i]+=gray[j*cw+i]<th;
+ }
+ function runs(a,start,end,gap){
+  const out=[];for(let i=start;i<end;i++)if(a[i]){
+   let last=out[out.length-1];if(!last||i-last[1]>gap)out.push([i,i+1]);else last[1]=i+1
+  }return out;
+ }
+ const median=a=>a.sort((a,b)=>a-b)[Math.floor(a.length/2)];
+ const lines=runs(ys,0,ch,Math.max(1,ch*.05)).map(([a,b])=>b-a).filter(v=>v>ch*.12);
+ if(!lines.length)return ()=>b;
+ const ht=median(lines),ink=Array.from(cols,n=>n>=Math.max(1,ht*.035));
+ const spans=runs(ink,X,R,Math.max(1,ht*.045)).filter(([a,b])=>b-a>=ht*.16);
+ if(!spans.length)return ()=>b;
+ const pitches=spans.slice(1).map(([a],i)=>a-spans[i][0]).filter(v=>v>.42*ht&&v<1.8*ht);
+ const unit=Math.max(.55*ht,Math.min(1.55*ht,median(pitches)||ht*1.12))/s;
+ for(let i=0;i<cw;i++)if(cols[i]>.91*ch){
+  if(i>=R-1)hi=Math.min(hi,l+i/s);
+  if(i<=X)lo=Math.max(lo,l+(i+1)/s);
+ }
+ // Stacked party cells can have an unlabelled agent column to the right.
+ if('FG'.includes(field)&&boxes.F&&boxes.G&&boxes.E&&
+    Math.abs(boxes.F[0]-boxes.G[0])*W<unit&&boxes.E[0]<boxes.F[0]&&
+    boxes.F[1]<boxes.G[1]&&x>row[0]*W){
+   const breadth=row[2]*W;
+   const limit=Math.min(.21*breadth,Math.max(.18*breadth,(x-boxes.E[0]*W)*.8));
+   hi=Math.min(hi,x+limit);
+ }
+ const right=(R-spans.at(-1)[1])/s,left=(spans[0][0]-X)/s;
+ return (mode,extraLeft=false,auto=false)=>{
+  const size=mode==='field'?({C:.5,D:1,E:1,F:1.5,G:1.5})[field]:Number(mode);
+  if(!size&&!extraLeft)return b;
+  let a=Math.max(0,Math.min(x-lo,(extraLeft ? .3 : 0)*unit-left));
+  let d=Math.max(0,Math.min(hi-end,size*unit-right));
+  if(auto && d>0 && light-dark>=45){
+    // Never contract across a dark pixel. Only extend into connected text runs.
+    const endIndex=Math.min(cw,Math.ceil((end+d-l)*s));
+    const cap=Math.min(cw,Math.floor((hi-l)*s),R+Math.floor(4*unit*s));
+    let clear=true;
+    for(let i=R;i<endIndex;i++) if(cols[i]) clear=false;
+    if(clear)d=Math.min(d,.18*unit);
+    else if(cap>endIndex&&lines.length===1){
+      let last=R,stop=R;
+      for(const [a,b] of runs(ink,R,cap,Math.max(1,ht*.06))){
+        if(a-last>.49*unit*s||b-a>1.6*unit*s)break;
+        let mass=0;for(let i=a;i<b;i++)mass+=cols[i];
+        if(mass<ht*ht*.022)continue;
+        last=b;stop=b;
+      }
+      if(stop>endIndex-.23*unit*s)d=Math.max(d,Math.min(hi-end,(stop-R)/s+.1*unit));
+    }
+  }
+
+  return {...b,x:x-a,w:w+a+d}
+ };
+}
+
+
+function view36(img,base,c,boxes,row,proposal,hold,mode){
+ if(mode==='A')return base;
+ const supplied=proposal?.training===false&&proposal.reviewOnly===true&&proposal.box;
+ let v=base;
+ if((mode==='E'||mode==='F')&&supplied&&row){
+   const [x,y,w,h]=supplied,W=img.naturalWidth,H=img.naturalHeight;
+   if([x,y,w,h].every(Number.isFinite)&&x>=0&&y>=0&&w>0&&h>0&&x+w<=1&&y+h<=1&&y>=row[1]-.001&&y+h<=row[1]+row[3]+.001){
+    const q={x:x*W,y:y*H,w:w*W,h:h*H};
+    const overlap=Math.max(0,Math.min(q.y+q.h,base.y+base.h)-Math.max(q.y,base.y));
+    const restrictive=/下段末尾誤所属|上段継続候補|下段本体候補|補足下段|下段の分離/.test(proposal.reason);
+    if(mode==='E'||(!hold&&(!restrictive||overlap>=base.h*.94)&&q.x<=base.x+base.w*.1&&q.x+q.w>=base.x+base.w*.90&&q.y<=base.y+.1*base.h&&q.y+q.h>=base.y+.9*base.h))v=q;
+    if(mode==='F'&&/^(上段の折返し|下段の分離|下段末尾誤所属|上段継続候補|下段本体候補|補足下段|補足併記)$/.test(proposal.reason))return q;
+    if(mode==='F'&&base.w===W&&base.h===H)v=q;
+   }
+ }
+ if(mode==='F'&&v!==base&&v.w>base.w*1.3)return v;
+ if(mode==='E'||(hold&&v===base))return v;
+ const fn=range35(img,v,c,boxes,row);
+ if(mode==='B')return fn('field',false);
+ return fn(({C:.5,D:1,E:1,F:2,G:2})[c],true,mode==='D'||mode==='F');
+}
+
+
 function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
   $('cropLaunch').hidden=false;
   releaseCropImage();
@@ -1831,7 +2119,7 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
     height=img.naturalHeight;
 
     const originalBase=cropPixels(img,box);
-    const base=originalBase&&(()=>{
+    let base=originalBase&&(()=>{
       const extra=(hint||context||exactReviewCrop(item.c,item.col)||item.c.manualCrops?.[item.j])?0:originalBase.h*.10;
       const top=Math.max(0,originalBase.y-extra);
       const bottom=Math.min(
@@ -1857,6 +2145,12 @@ function showCrop(item, replaceURL=false, context=false, editOnLoad=false){
       offset=[0,0];
     }
 
+    const start37={...base},mode=item.c.preview36?.schema===1?'F':'A';
+    if(!context&&!offset.some(Boolean)&&!item.c.manualCrops?.[item.j]&&!(hint&&item.c.displayOnly[item.col].lowerEdge)&&/^[BCDEF]$/.test(mode)){
+      const adjacent={};
+      for(const [n,k] of [...'CDEFG'].entries())adjacent[k]=item.c.manualCrops?.[n]||crops[item.pi]?.cases?.[item.ci]?.[n]||displayHint(item.c,k,n);
+      try{base=view36(img,base,item.col,adjacent,item.c.reviewContext,item.c.preview36?.[item.col],false,mode)}catch{}
+    }
     const scale=Math.min(1,1500/base.w,1500/base.h);
     canvas.width=Math.max(1,Math.round(base.w*scale));
     canvas.height=Math.max(1,Math.round(base.h*scale));
@@ -2173,7 +2467,7 @@ function render(){
         ${c.status[j]===1?'確認済み':
           c.status[j]===2?'再チェック':c.candidates?.includes(col)?'要確認（OCR候補）':'未確認'}
       </div>
-      <div class="singleActions">
+      <div class="singleActions taskPair">
         <button class="warn
           ${c.status[j]===2?'selected':''}"
           id="markAgain">再チェック</button>
@@ -2181,12 +2475,12 @@ function render(){
           ${c.status[j]===1?'selected':''}"
           id="markOk">確認済み</button>
       </div>
-      <div class="reviewBottomActions">
+      <div class="reviewBottomActions taskPair">
         <button class="secondary originalButton"
           id="openOriginal" ${photo?'':'disabled'}>原本確認</button>
         <button class="secondary" id="reviewBack">前に戻る</button>
       </div>
-      <div class="reviewTools"><button type="button" class="secondary" id="cropLaunch">切り抜き範囲を修正</button>
+      <div class="reviewTools taskPair"><button type="button" class="secondary" id="cropLaunch">切り抜き修正</button>
       ${c.reviewContext&&(box||previewOnly)?'<button class="secondary" id="toggleReviewContext">事件行</button>':''}</div>
     </section>`;
 
@@ -2199,7 +2493,7 @@ function render(){
   if(toggle)toggle.onclick=()=>{
     context=!context;
     toggle.setAttribute('aria-pressed',String(context));
-    toggle.textContent=context?'項目の範囲に戻る':'事件行全体を見る';
+    toggle.textContent=context?'項目に戻る':'事件行';
     const canvas=$('singleCrop');
     canvas.replaceWith(canvas.cloneNode(false));
     showCrop(item,false,context);
@@ -2263,12 +2557,12 @@ function render(){
   const field=$('singleText');
   const valid=()=>field.isConnected&&data[pi]?.cases[ci]===c&&!c.removedAt&&editSession===session;
   let timer,dirty=false,lastText=c.values[j];
-  function flush(){
+  function flush(variantIndex=null){
     clearTimeout(timer);
     if(!dirty||!valid()||session.composing)return;
     dirty=false;
     if(lastText!==c.values[j]){
-      ((c.textEdits??={})[j]??=[]).push({at:Date.now(),before:lastText,after:c.values[j]});
+      ((c.textEdits??={})[j]??=[]).push({at:Date.now(),before:lastText,after:c.values[j],...(Number.isInteger(variantIndex)?{method:"variant38",index:variantIndex}:{})});
       lastText=c.values[j];
     }
     save();reportConfirmation(0);stats();imeCount('flush');
@@ -2297,7 +2591,7 @@ function render(){
         save();imeCount('draft');
       }else flush();
     },
-    dispose(){if(valid())this.suspend();clearTimeout(timer)}
+    dispose(){this.cleanup38?.();if(valid())this.suspend();clearTimeout(timer)}
   };
   if(c.draftInput?.field===j&&c.draftInput.base===c.values[j]&&typeof c.draftInput.text==='string'){
     field.value=c.draftInput.text;changed();
@@ -2332,6 +2626,9 @@ function render(){
     if(e.isComposing){composing();return}
     if(session.composing&&e.inputType==='insertFromComposition')session.composing=false;
     if(!session.composing)changed();
+  });
+  session.cleanup38=mount38(c,j,field,valid,()=>session.composing,(text,index)=>{
+    flush();field.value=text;changed();flush(index)
   });
   async function mark(s){
     if(!valid()||session.composing||window.reviewSaving)return;
@@ -2371,7 +2668,7 @@ function render(){
       (current.scale<.80 || Math.abs(current.x)>.35*reference[2]*rawW ||
        Math.abs(current.y)>.35*reference[3]*rawH));
     candidate.contextReview[j]=Boolean(previewOnly||context||offField);
-    candidate.status[j]=s;if(override)candidate.numberApproval={value,at:Date.now()};
+    (candidate.measured38??={})[j]=true;candidate.status[j]=s;if(override)candidate.numberApproval={value,at:Date.now()};
     candidate.reviewTimes ??= [];
     candidate.reviewTimes[j]=Date.now();
     if(!staged&&fieldOnly(data[pi]))data[pi].manualComplete=!manualBlock(pi);
@@ -2559,6 +2856,14 @@ async function loadReviewJSON(file, photoIndices, append=false, replaceSkipped=f
         if(Array.isArray(context)&&context.length===4&&context.every(v=>Number.isFinite(v)&&v>=0)
            &&context[2]>0&&context[3]>0&&context[0]+context[2]<=1&&context[1]+context[3]<=1){
           caseData.reviewContext=context;
+          if(entry.preview36?.schema===1){
+            const view={schema:1};
+            for(const c of cols){
+              const p=entry.preview36[c],b=p?.box;
+              if(p?.reviewOnly===true&&p.training===false&&p.field===c&&p.row===data[index].cases.length&&Array.isArray(b)&&b.length===4&&b.every(Number.isFinite)&&b[2]>0&&b[3]>0&&b[0]>=context[0]-.001&&b[1]>=context[1]-.001&&b[0]+b[2]<=context[0]+context[2]+.001&&b[1]+b[3]<=context[1]+context[3]+.001)view[c]=structuredClone(p);
+            }
+            caseData.preview36=view;
+          }
           if(Array.isArray(entry.reviewExact))caseData.reviewExact=entry.reviewExact.filter(field=>cols.includes(field));
           if(Array.isArray(entry.regionReview))caseData.regionReview=entry.regionReview.filter(field=>cols.includes(field));
         }
@@ -3195,7 +3500,7 @@ render();
 })();
 </script>
 <script src="photo-work.js?v=3"></script>
-<script src="remote.js?v=42"></script>
+<script src="remote.js?v=43"></script>
 </body>
 </html>
 
