@@ -385,7 +385,7 @@
     el('safeCount').textContent=lastSafe?'前回照合済み '+lastSafe:'保存済み件数は未確認です';
     for(const id of ['mainView','settingsView','reviewTop','photoPage','editor'])el(id).inert=true;
   }
-  const tally=reviewState=>reviewState.data.reduce((sum,p)=>sum+(p.skippedAt?0:p.cases.reduce((n,c)=>n+c.status.filter((x,j)=>x>0&&!review.skipType(c,j)).length,0)),0)+'項目';
+  const tally=reviewState=>reviewState.data.reduce((sum,p)=>sum+(p.skippedAt?0:p.cases.reduce((n,c)=>n+c.status.filter((x,j)=>x>0&&!review.skipType(c,j,p)).length,0)),0)+'項目';
   const inputMeta=()=>JSON.stringify([inputType,confirmedPairs,combinedPending,textOrder.map(f=>[f.name,f.size,f.lastModified])]);
   function saveWork(inputs=false,verify=false,retry=false,change=null){
     if(inputs)needFiles=true;
@@ -412,7 +412,7 @@
       }
       if(change)stage=change.frame?'切り抜き範囲の保存・照合':'再チェック解除の保存・照合';
       await writeMany(entries,change?snapshot:null);
-      change?.commit(snapshot.review);
+      change?.commit(snapshot.review);scheduleFinal32();
       if(changed){remembered=files;rememberedTexts=entries[1][1].texts;metaKey=meta}
       if(serial===revision)needFiles=false;
       if(verify||retry){
@@ -445,7 +445,7 @@
       el('saveNotice').hidden=true;
       for(const id of ['mainView','settingsView','reviewTop','photoPage','editor'])el(id).inert=false;
       review.render();updateSendButton();
-      await queueReviewSnapshot().catch(workError);
+      scheduleFinal32();await queueReviewSnapshot().catch(workError);
     }catch(e){if(!workReady)failWork(e,'復元中')}
     finally{el('saveRetry').disabled=false}
   };
@@ -1148,7 +1148,7 @@
       for (const [index, col] of review.columns.entries()) {
         const source = row.crops?.[col];
         if (source === undefined) {
-          if (!allowMissing && review.requiredCrop(row,index) && !row.cropErrors?.[col]) throw Error('必要な切り抜き座標がありません。');
+          if (!allowMissing && review.requiredCrop(row,index,cases) && !row.cropErrors?.[col]) throw Error('必要な切り抜き座標がありません。');
           continue;
         }
         const box = allowObject && source && !Array.isArray(source)
@@ -1357,6 +1357,67 @@
     }
   }
 
+  // A durable, non-training channel. Rebuild from the last saved workspace,
+  // including panel choices and corrections which never create training pairs.
+  let auditTimer=0;
+  function scheduleFinal32(){
+    if(auditTimer||!activeSource||clearing)return;
+    auditTimer=setTimeout(()=>{
+      auditTimer=0;
+      syncFinal32().catch(()=>{syncFault=root;wakeTraining()});
+    },1800);
+  }
+  async function syncFinal32(){
+    if(!db||!activeSource||restoring||clearing||!workReady)return;
+    await workWrites;
+    return trainingUpdate(async()=>{
+      const source=activeSource;
+      const job=jobs.find(j=>j.name===source&&j.mode==='ocr');
+      if(!job||!source)return;
+      const workspace=await read('workspace');
+      if(workspace?.source!==source)return;
+      const state=workspace.review, saved=await readResult(source);
+      if(!saved||saved.manual)return;
+      const raw=JSON.parse(saved.raw).photos;
+      const pending=await read('trainingPending')||{}, known=await read('trainingKnown')||{};
+      const confirmed=await read('trainingConfirmed')||{};
+      let dirty=false,unbound=false;
+      for(const photo of raw){
+        const token=photo.trainingToken, pi=photo.photoNumber-1,p=state.data[pi];
+        if(!token||!p||(p.panelChoiceRequired&&!p.selectedPanel)||!p.cases?.length)continue;
+        const hash=job.uploaded?.[job.assets?.[pi]?.key];
+        if((p.selectedPanel&&!photo.layoutCandidates?.some(z=>z.id===p.selectedPanel))||!/^[a-f0-9]{64}$/.test(token)||!/^[a-f0-9]{64}$/.test(hash||'')||await review.sourceId(photo)!==state.sources[pi]){
+          unbound=true;continue;
+        }
+        function add(slot,body){
+          const key=token+':final32:'+slot,prior=known[key];
+          const signature=JSON.stringify(body);
+          if(prior?.signature===signature&&(pending[key]||confirmed[key]?.observedAt===prior.at))return;
+          const at=Math.max(Date.now(),(prior?.at||0)+1,(confirmed[key]?.observedAt||0)+1);
+          pending[key]={root:job.root,jobName:job.name,token,item:{action:'final32',slot,originalSHA256:hash,observedAt:at,...body}};
+          known[key]={signature,at};dirty=true;
+        }
+        const panel=p.selectedPanel||null;
+        add('photo',{panel,count:p.cases.length,skipped:p.skippedAt||0,actual:p.actualCount??null,pcFill:!!p.pcFill});
+        p.cases.forEach((r,i)=>review.columns.forEach((col,j)=>{
+          if(r.draftInput?.field===j)return;
+          const status=r.status[j],manual=r.manualCrops?.[j]||null,frame=r.frameChecks?.[j]?.at(-1);
+          const slot=i+':'+col;
+          if(!status&&!r.reviewTimes?.[j]&&!manual&&!frame&&!r.removedAt&&!r.addedManually&&!known[token+':final32:'+slot])return;
+          add(slot,{panel,status,text:r.values[j],at:r.reviewTimes?.[j]||0,removed:r.removedAt||0,added:!!r.addedManually,
+            override:j===2&&r.numberApproval?.value===r.values[j]&&status===1,
+            context:r.reviewContext||null,crop:state.crops?.[pi]?.cases?.[i]?.[j]||null,manual,
+            offset:state.moved?.[pi+':'+i+':'+j]||null,frameAt:frame?.at||0,frameAccepted:!!frame?.accepted});
+        }));
+      }
+      if(activeSource!==source||clearing)return;
+      if(dirty){await writeMany([['trainingPending',pending],['trainingKnown',known]]);wakeTraining()}
+      if(unbound)throw Error('原本との照合待ちです。端末の入力を残してください。');
+    });
+  }
+
+
+
   async function queueReview(details, source=activeSource) {
     if (!db || !source || clearing) return;
     const job = jobs.find(item => item.name === source && item.mode === 'ocr');
@@ -1378,7 +1439,7 @@
         const prefix=photo.trainingToken+':skip';
         if(known[prefix]===detail.observedAt)continue;
         // A skipped photo's queued item confirmations are replaced by crop-improvement observations.
-        for(const [key,record] of Object.entries(records))if(record.token===photo.trainingToken){delete records[key];delete known[key];}
+        for(const [key,record] of Object.entries(records))if(record.token===photo.trainingToken&&record.item.action!=='final32'){delete records[key];delete known[key];}
         const envelope={observedAt:detail.observedAt,originalSHA256:hash,job:photo.trainingJob||job.name,
           photoNumber:photo.photoNumber,filename:photo.filename};
         records[prefix]={root:job.root,jobName:job.name,token:photo.trainingToken,item:{...envelope,action:'photo-skip'}};
@@ -1406,7 +1467,7 @@
         continue;
       }
       // A frame approval supplies no label and must not create a training pair.
-      if(detail.frameOnly){
+      if(detail.frameOnly&&!detail.numberOverride){
         const edit=detail.regionEdit;
         const hash=job.uploaded?.[job.assets[detail.photo]?.key];
         const row=photo.cases?.[detail.row];
@@ -1425,18 +1486,19 @@
         continue;
       }
       const base=photo.cases[detail.row]?.crops?.[detail.field] ?? null;
+      if(detail.numberOverride)detail.issue="number_override";
       const confirmed=detail.status===1 && !detail.issue && base &&
         JSON.stringify(base)===JSON.stringify(detail.crop) && detail.text.trim();
       const key=[photo.trainingToken,detail.row,detail.field].join(':');
       const issue=detail.issue || (!base?'no_region':null);
       const previewCrop=issue==='crop_moved' ? detail.previewCrop || null : null;
-      const referenceText=issue && detail.status===1 ? detail.text.trim().slice(0,400) : '';
+      const referenceText=detail.numberOverride?detail.text:issue && detail.status===1 ? detail.text.trim().slice(0,400) : '';
       const manual=photo.manualReview===true;
-      const signature=manual ? JSON.stringify(['manual',detail.status,detail.previewCrop,detail.text]) :
+      const signature=manual ? JSON.stringify(['manual',detail.status,detail.previewCrop,detail.text,!!detail.numberOverride]) :
         JSON.stringify([2,detail.status,issue,confirmed?detail.text:null,previewCrop,referenceText]);
       if (known[key]===signature || (detail.status===0 && !known[key])) continue;
       const item={row:detail.row,field:detail.field,crop:base,observedAt:detail.observedAt,reviewStatus:detail.status};
-      if (manual) Object.assign(item,{action:'manual-region',text:detail.text.trim().slice(0,400),
+      if (manual) Object.assign(item,{action:'manual-region',numberOverride:!!detail.numberOverride,text:detail.numberOverride?detail.text:detail.text.trim().slice(0,400),
                                      previewCrop:detail.previewCrop||detail.crop||null});
       else if (confirmed) Object.assign(item,{confirmed:true,text:detail.text});
       else Object.assign(item,{action:'revoke',issue,previewCrop,referenceText:referenceText||null});
@@ -1444,7 +1506,7 @@
       known[key]=signature;
       changed=true;
     }
-    if(changed) await writeMany([['trainingPending',records],['trainingKnown',known]]);
+    if(changed){await writeMany([['trainingPending',records],['trainingKnown',known]]);wakeTraining();}
   }
 
   function queueReviewSnapshot(snapshot) {
@@ -1467,7 +1529,10 @@
     const uploaded = new Map(transfersForFolder.filter(batch=>batch.sentAt && !batch.savedAt)
       .flatMap(batch=>batch.entries.map(([key,record])=>[key,record.item.observedAt])));
     const waiting=records.filter(([key,record])=>uploaded.get(key)===record.item.observedAt).length;
-    const saved=Object.values(confirmed || {}).filter(record=>record.root===root).length;
+    const receipts=Object.entries(confirmed||{}).filter(([k,r])=>r.root===root&&!pending?.[k]);
+    const saved=receipts.filter(([k])=>!k.includes(':final32:')).length;
+    const total=receipts.filter(([k])=>k.includes(':final32:')&&!k.endsWith(':photo')).length;
+    if(el('finalSaved32'))el('finalSaved32').textContent=total;
     const date=value=>value ? new Date(value).toLocaleString('ja-JP') : '—';
     const current=history?.[root] || {};
     const enabled=trainingConnection?.root===root ? trainingConnection.enabled : null;
@@ -1477,7 +1542,9 @@
     el('trainingQueued').textContent=queueCount;refreshInfo();
     el('trainingWaiting').textContent=waiting;
     el('trainingSaved').textContent=saved;
-    el('trainingErrors').textContent=current.errors || 0;
+    const failures=transfersForFolder.filter(b=>!b.savedAt&&b.error&&b.entries.some(([k,r])=>pending?.[k]?.item.observedAt===r.item.observedAt)).length;
+    el('trainingErrors').textContent=failures+(syncFault===root&&records.length&&!failures?1:0);
+    el('trainingPast').textContent=current.errors || 0;
     el('trainingLastSend').textContent=date(current.lastSentAt);
     el('trainingLastSave').textContent=date(current.lastSavedAt);
     el('trainingHint').textContent=enabled && !protocol?'PCの更新後に自動送信を再開します。':
@@ -1491,7 +1558,7 @@
     await write('trainingHistory',history);
   }
 
-  async function sendConfirmations(children, allowUpload) {
+  async function sendConfirmations(children, allowUpload, allowFinal=false) {
     await confirmations.catch(()=>{});
     const folder=root;
     const files=new Map(children.filter(f=>f.ownedByMe && !f.shared && f.mimeType==='application/json')
@@ -1562,7 +1629,7 @@
     for (let count=0;count<8;count++) {
       if (root!==folder || clearing) return;
       const unsent=Object.entries(batches).find(([hash,batch])=>batch.root===folder && !batch.savedAt &&
-        !files.has(getBatchName(hash)) && (!batch.sentAt || Date.now()-batch.sentAt>60000));
+        (allowFinal||batch.entries[0]?.[1]?.item?.action!=="final32") && !files.has(getBatchName(hash)) && (!batch.sentAt || Date.now()-batch.sentAt>60000));
       let hash,batch;
       if (unsent) {
         [hash,batch]=unsent;
@@ -1570,12 +1637,13 @@
         const assigned=new Set(Object.values(batches).flatMap(b=>b.entries.map(([key,record])=>
           JSON.stringify([key,record.item.observedAt]))));
         const records=Object.entries(await read('trainingPending') || {}).filter(([key,record])=>
-          record.root===folder && !assigned.has(JSON.stringify([key,record.item.observedAt])));
+          record.root===folder && (allowFinal||record.item.action!=="final32") && !assigned.has(JSON.stringify([key,record.item.observedAt])));
         if (!records.length) return;
         const first=records[0][1], token=first.token;
-        const entries=records.filter(([,record])=>record.token===token &&
+        const entries=records.filter(([,record])=>record.token===token && (record.item.action==='final32')===(first.item.action==='final32') &&
           (record.item.action==='region-only')===(first.item.action==='region-only') &&
           (record.item.action==='panel-selection')===(first.item.action==='panel-selection')).slice(0,100);
+        while(entries.length>1&&new TextEncoder().encode(JSON.stringify(entries)).length>230000)entries.pop();
         batch={root:folder,entries,body:JSON.stringify({version:2,token,fields:entries.map(([,r])=>r.item)})};
         hash=await hex(new TextEncoder().encode(batch.body));
         batches[hash]=batch;
@@ -1762,6 +1830,22 @@
     }
     showOutcome(job);
   }
+  let syncFault=null, syncTimer=0;
+  function wakeTraining(){
+    if(syncTimer||clearing||restoring||!root)return;
+    const folder=root;
+    syncTimer=setTimeout(async()=>{
+      syncTimer=0;
+      if(folder!==root||clearing||restoring||document.hidden||!token||Date.now()>=expires)return;
+      try {
+        await confirmations;
+        if(activeTraining)await activeTraining;
+        if(folder!==root||clearing||restoring)return;
+        const records=await read('trainingPending')||{};
+        if(Object.values(records).some(v=>v.root===folder))await poll();
+      }catch(e){syncFault=folder;await trainingStatus().catch(workError)}
+    },2400);
+  }
   async function poll(followUp=false) {
     if(restoring)return;
     if(blocked||window.reviewSaving||el("recheckDialog").open||el("editor").open||!el("photoPage").hidden)return;
@@ -1801,6 +1885,14 @@
       const trainingFolder=root;
       const trainingState={root:trainingFolder,enabled:typeof connection.training==='boolean'?connection.training:null,
         protocol:connection.trainingProtocol};
+      if(!activeTraining && trainingFolder && !clearing && !restoring){
+        activeTraining=sendConfirmations(children,connection.training===true && connection.trainingProtocol===2,connection.finalReview32===true)
+          .then(()=>{if(root===trainingFolder){syncFault=null;el('trainingMessage').textContent=''}})
+          .catch(async error=>{
+            syncFault=trainingFolder;await trainingUpdate(()=>updateTrainingHistory(trainingFolder,{errors:1}));
+            el('trainingMessage').textContent=error.message || '学習データの送受信に失敗しました。';
+          }).then(()=>trainingStatus(trainingState)).catch(workError).finally(()=>{activeTraining=null;});
+      }
       const pending = jobs.filter(item => item !== job && !item.discarded && item.root === root &&
         (pendingJob(item) || (item.phase === 'complete' &&
           children.some(file => file.id === item.ids?.[0]))));
@@ -1821,13 +1913,6 @@
         try { await receivePCRetries(reviewJob(job),children); }
         catch(error) { await logJobError(job,'retry',error.message); }
         finally { receiving=false; }
-      }
-      if(!activeTraining){
-        activeTraining=sendConfirmations(children,connection.training===true && connection.trainingProtocol===2)
-          .catch(async error=>{
-            await trainingUpdate(()=>updateTrainingHistory(trainingFolder,{errors:1}));
-            el('trainingMessage').textContent=error.message || '学習データの送受信に失敗しました。';
-          }).then(()=>trainingStatus(trainingState)).catch(workError).finally(()=>{activeTraining=null;});
       }
     } catch(error) {
       driveFault=true;if(visibleJob())await showPhotoProgress(visibleJob()).catch(workError);
@@ -1948,7 +2033,7 @@
     el('openSettings').addEventListener('click', () => trainingStatus().catch(workError));
     el('trainingSend').onclick=async()=>{
       try {
-        await queueReviewSnapshot();
+        await syncFinal32();await queueReviewSnapshot();
         if (!token) await connect();
         await poll(true);
         await activeTraining;
@@ -1960,9 +2045,13 @@
       confirmations=confirmations.catch(() => {}).then(() => queueReview([detail],source));
       confirmations.catch(error=>errorText(error,showDrive));
     });
+    const resumeFinal=()=>{if(!document.hidden){scheduleFinal32();wakeTraining()}};
+    window.addEventListener('online',resumeFinal);
+    window.addEventListener('pageshow',resumeFinal);
+    document.addEventListener('visibilitychange',resumeFinal);
     window.courtCutCheckTrainingBeforeClear=async()=>{
       if (!workReady) throw new RemoteError('作業データの復元中です。');
-      await queueReviewSnapshot();
+      await syncFinal32();await queueReviewSnapshot();
       const [pending,transfers]=await Promise.all([read('trainingPending'),read('trainingTransfers')]);
       return Object.keys(pending || {}).length>0 ||
         Object.values(transfers || {}).some(batch=>!batch.savedAt && batch.entries.length);
@@ -1975,7 +2064,7 @@
         el('trainingMessage').textContent=error.message || '学習データを送信できませんでした。';
       };
       try {
-        await queueReviewSnapshot(items);
+        await syncFinal32();await queueReviewSnapshot(items);
         const pendingForFolder=async()=>Object.values(await read('trainingPending') || {}).some(record=>record.root===root);
         if (!await pendingForFolder()) { showNote(''); return; }
         if (!token) { showNote('学習データは送信待ちです。Google Driveに接続すると再開します。'); return; }
@@ -2029,6 +2118,7 @@
       updateSendButton();
     };
     el('exitReview').addEventListener('click', updateSendButton);
+    el('exitReview').addEventListener('click', wakeTraining);
     el('photos').onchange=e=>{
       const files=Array.from(e.target.files||[]);
       e.target.value='';
@@ -2102,7 +2192,7 @@
     window.courtCutRetrySkipped=index=>run(()=>retrySkipped(index))();
     window.courtCutUseSkipRetry=index=>run(()=>useSkippedRetry(index),error=>alert(error.message))();
     if(!inputs&&saved)await saveWork(true);
-    await queueReviewSnapshot().catch(error=>errorText(error,showDrive));
+    scheduleFinal32();await queueReviewSnapshot().catch(error=>errorText(error,showDrive));
     const job = visibleJob();
     if(job && job.phase!=='uploading')await showPhotoProgress(job);
     if (job?.received) showOutcome(job);
