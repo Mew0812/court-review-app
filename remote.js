@@ -1404,7 +1404,7 @@
           const status=r.status[j],manual=r.manualCrops?.[j]||null,frame=r.frameChecks?.[j]?.at(-1);
           const slot=i+':'+col;
           if(!status&&!r.reviewTimes?.[j]&&!manual&&!frame&&!r.removedAt&&!r.addedManually&&!known[token+':final32:'+slot])return;
-          const details38=window.variant38&&(r.measured38?.[j]||frame?.measured38||r.textEdits?.[j]?.some(e=>e.method==='variant38'))?window.variant38(r,j):undefined;
+          const details38=window.variant38&&(r.measured38?.[j]||frame?.measured38||r.textEdits?.[j]?.some(e=>['variant38','choice42'].includes(e.method)))?window.variant38(r,j):undefined;
           add(slot,{panel,status,text:r.values[j],...(details38?{variant38:details38}:{}),at:r.reviewTimes?.[j]||0,removed:r.removedAt||0,added:!!r.addedManually,
             override:j===2&&r.numberApproval?.value===r.values[j]&&status===1,
             context:r.reviewContext||null,crop:state.crops?.[pi]?.cases?.[i]?.[j]||null,manual,

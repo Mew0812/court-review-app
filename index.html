@@ -2,7 +2,7 @@
 <!doctype html>
 <html lang="ja">
 <head>
-<meta name="docstudio-release" content="2026.12.27.1">
+<meta name="docstudio-release" content="2026.12.27.2">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>DocStudio Review</title>
@@ -870,9 +870,9 @@ function changes38(c,j){
  function add(e){
   if(e.before!==last)active.clear();
   let a=Array.from(e.before),b=Array.from(e.after),p=e.index;
-  if(e.method==='variant38'&&Number.isInteger(p)&&a.length===b.length&&han38(a[p])&&han38(b[p])&&a.every((v,i)=>i===p||v===b[i])){
-   const from=active.get(p)||a[p];steps.push({index:p,from:a[p],to:b[p],at:e.at});
-   if(from===b[p])active.delete(p);else active.set(p,from)
+  if(['variant38','choice42'].includes(e.method)&&Number.isInteger(p)&&a.length===b.length&&han38(a[p])&&han38(b[p])&&a.every((v,i)=>i===p||v===b[i])){
+   const prev=active.get(p),from=prev?.from||a[p];if(e.method==="variant38")steps.push({index:p,from:a[p],to:b[p],at:e.at});
+   if(from===b[p])active.delete(p);else active.set(p,{from,method:prev?.method||e.method})
   }else{
    typed=true;let l=0,r=0;
    while(l<a.length&&a[l]===b[l])l++;
@@ -884,12 +884,15 @@ function changes38(c,j){
  for(let e of history)add(e);
  if(last!==value)add({before:last,after:value});
  let v=Array.from(value),applied=[];
- for(let [index,from] of active){applied.push({index,from,to:v[index]});v[index]=from}
+ const choices=[];
+ for(let [index,{from,method}] of active){
+  if(method==='choice42'){choices.push({index,from,to:v[index]});continue}
+  applied.push({index,from,to:v[index]});v[index]=from}
  const raw=v.join(''),spaces=raw!==original&&raw.replace(/\s/gu,'')===original.replace(/\s/gu,'');
  const ordinary=raw!==original&&!spaces;
  const cropChanged=!!c.frameChecks?.[j]?.some(x=>x.measured38&&x.changed);
- return {original,final:value,steps,applied,ordinary,spaces,cropChanged,unchanged:!cropChanged&&original===value,
- manualErrors:ordinary?count38(original.replace(/\s/gu,''),raw.replace(/\s/gu,'')):0,strict:value===original,business:raw===original,withoutButtons:raw,keyboardSaved:!!applied.length&&!typed,automaticTraining:false}
+ return {original,final:value,steps,applied,choices,choiceCount:c.status?.[j]===1?choices.length:0,choiceKeyboardSaved:c.status?.[j]===1&&!!choices.length&&!typed,ordinary,spaces,cropChanged,unchanged:!cropChanged&&original===value,
+ manualErrors:ordinary?count38(original.replace(/\s/gu,''),raw.replace(/\s/gu,'')):0,strict:value===original,business:raw===original,withoutButtons:raw,keyboardSaved:!!applied.length&&!typed||c.status?.[j]===1&&!!choices.length&&!typed,automaticTraining:false}
 }
 window.variant38=changes38;
 function mount38(c,j,field,valid,busy,tap){
@@ -903,17 +906,23 @@ function mount38(c,j,field,valid,busy,tap){
  if($('singleCrop'))observer.observe($('singleCrop'));
  function update(){
   if(!valid()||busy())return;
-  bar.replaceChildren();let value=field.value,letters=Array.from(value),active=changes38(c,j).applied;
+  bar.replaceChildren();let value=field.value,letters=Array.from(value),stats=changes38(c,j),active=stats.applied,extras=stats.choices,q=c.choices42?.[j];
+  const original=letters.slice();
+  for(const v of [...active,...extras])if(original[v.index]===v.to)original[v.index]=v.from;
+  const offers=Array.isArray(q?.items)&&q.text===original.join('')?q.items:[];
   letters.forEach((from,index)=>{
    const undo=active.find(v=>v.index===index&&v.to===from);
-   let targets=undo?[undo.from]:pairs38.filter(v=>v[2]&&v[0]===from).map(v=>v[1]);
+   const reverted=extras.find(v=>v.index===index&&v.to===from);
+   const dynamic=reverted?[reverted.from]:offers.filter(v=>v.index===index&&v.source===from&&han38(v.target)).map(v=>v.target);
+   let targets=reverted?dynamic:undo?[undo.from]:pairs38.filter(v=>v[2]&&v[0]===from).map(v=>v[1]);
+   if(!undo)targets=[...new Set([...targets,...dynamic])];
    for(const to of targets){
     let b=document.createElement('button');b.type='button';b.className='secondary';
     b.textContent=(letters.filter(x=>x===from).length>1?(index+1)+'字目 ':'')+from+' → '+to;
     b.onpointerdown=e=>{if(busy())e.preventDefault()};
     b.onclick=()=>{
      if(!valid()||busy()||value!==field.value||window.reviewSaving)return;
-     let a=letters.slice();a[index]=to;tap(a.join(''),index);update()
+     let a=letters.slice();a[index]=to;tap(a.join(''),index,!undo&&dynamic.includes(to));update()
     };
     bar.append(b)
    }
@@ -1820,7 +1829,7 @@ function emitField(item,status){
     const canvas=$('singleCrop');
     const adjusted=c.manualCrops?.[j]||box;
     document.dispatchEvent(new CustomEvent('courtcut-review-field',{detail:{
-      variantUsed:!!c.textEdits?.[j]?.some(e=>e.method==="variant38"),photo:pi,row:ci,field:col,source:sources[pi],numberOverride:j===2&&manualNumber(c),text:c.values[j],crop:box,frameOnly:!!c.frameChecks?.[j]?.length,
+      variantUsed:!!c.textEdits?.[j]?.some(e=>["variant38","choice42"].includes(e.method)),photo:pi,row:ci,field:col,source:sources[pi],numberOverride:j===2&&manualNumber(c),text:c.values[j],crop:box,frameOnly:!!c.frameChecks?.[j]?.length,
       observedAt:status!==0 ? c.reviewTimes?.[j] || Date.now() : Date.now(),
       status, skipped:Boolean(skipType(c,j)),previewCrop:adjustedTrainingCrop(adjusted,offset,Boolean(exactReviewCrop(c,col)||c.manualCrops?.[j]))||c.manualCrops?.[j],
       issue:c.manualCrops?.[j]||(offset||[]).some(value=>value!==0)?'crop_moved':!box?'no_region':
@@ -2557,12 +2566,12 @@ function render(){
   const field=$('singleText');
   const valid=()=>field.isConnected&&data[pi]?.cases[ci]===c&&!c.removedAt&&editSession===session;
   let timer,dirty=false,lastText=c.values[j];
-  function flush(variantIndex=null){
+  function flush(variantIndex=null,choice=false){
     clearTimeout(timer);
     if(!dirty||!valid()||session.composing)return;
     dirty=false;
     if(lastText!==c.values[j]){
-      ((c.textEdits??={})[j]??=[]).push({at:Date.now(),before:lastText,after:c.values[j],...(Number.isInteger(variantIndex)?{method:"variant38",index:variantIndex}:{})});
+      ((c.textEdits??={})[j]??=[]).push({at:Date.now(),before:lastText,after:c.values[j],...(Number.isInteger(variantIndex)?{method:choice?"choice42":"variant38",index:variantIndex}:{})});
       lastText=c.values[j];
     }
     save();reportConfirmation(0);stats();imeCount('flush');
@@ -2627,8 +2636,8 @@ function render(){
     if(session.composing&&e.inputType==='insertFromComposition')session.composing=false;
     if(!session.composing)changed();
   });
-  session.cleanup38=mount38(c,j,field,valid,()=>session.composing,(text,index)=>{
-    flush();field.value=text;changed();flush(index)
+  session.cleanup38=mount38(c,j,field,valid,()=>session.composing,(text,index,choice)=>{
+    flush();field.value=text;changed();flush(index,choice)
   });
   async function mark(s){
     if(!valid()||session.composing||window.reviewSaving)return;
@@ -2851,6 +2860,13 @@ async function loadReviewJSON(file, photoIndices, append=false, replaceSkipped=f
               caseData.displayOnly[col]={box:h.box.slice(),training:false,level:h.level,
                 lowerEdge:Array.isArray(h.lowerEdge)&&h.lowerEdge.length===2&&h.lowerEdge.every(x=>Number.isFinite(x)&&x>=.85&&x<=1)?h.lowerEdge.slice():null};
           }
+        }
+        for(const col of ['F','G']){
+          const q=entry.choices42?.[col],j=cols.indexOf(col);
+          if(typeof q?.text!=='string'||!Array.isArray(q.items)||q.text!==caseData.values[j])continue;
+          const chars=Array.from(q.text);
+          const items=q.items.filter(x=>x&&Number.isInteger(x.index)&&chars[x.index]===x.source&&han38(x.source)&&han38(x.target)&&x.source!==x.target).slice(0,2).map(({index,source,target})=>({index,source,target}));
+          if(items.length)(caseData.choices42??={})[j]={text:q.text,items}
         }
         const context=entry.reviewContext;
         if(Array.isArray(context)&&context.length===4&&context.every(v=>Number.isFinite(v)&&v>=0)
@@ -3500,7 +3516,7 @@ render();
 })();
 </script>
 <script src="photo-work.js?v=3"></script>
-<script src="remote.js?v=43"></script>
+<script src="remote.js?v=2026122702"></script>
 </body>
 </html>
 
